@@ -1,0 +1,31 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: d14ea6b78c64370e186c1752319012f5, type: 3}
+  m_Name: UiSpriteCatalog
+  m_EditorClassIdentifier: Assembly-CSharp::CombatStrike.UI.UiSpriteCatalog
+  rifleIcon: {fileID: 21300000, guid: 91eb4a152b3cc67f19016c2be9d45beb, type: 3}
+  akIcon: {fileID: 21300000, guid: 150283f7a4cabb1afa92247012cbbfe2, type: 3}
+  smgIcon: {fileID: 21300000, guid: 728759ac493457b53b295b9d6ede87dc, type: 3}
+  pistolIcon: {fileID: 21300000, guid: 25b1edc46892227bca248f7836c2c1de, type: 3}
+  grenadeIcon: {fileID: 21300000, guid: a399c651374a42ed99f5212a080fa0d3, type: 3}
+  armorIcon: {fileID: 21300000, guid: 70b2f709ebc1adceb9b57caf69aee290, type: 3}
+  flagIcon: {fileID: 21300000, guid: 1e0c144885c7160c48a8a18a7e400af9, type: 3}
+  cashIcon: {fileID: 21300000, guid: 7afd06069f0036c5da59ebc96f6aab2e, type: 3}
+  circleMask: {fileID: 21300000, guid: b70813a5397ddbbbb9a98d524fba5a3e, type: 3}
+  circleRing: {fileID: 21300000, guid: 3add14537d595106c87d8f18cc63ccf4, type: 3}
+  minimapPlayerCone: {fileID: 21300000, guid: e20ed4ca0df75dd539c528828b39f922, type: 3}
+  hitmarkerSprite: {fileID: 21300000, guid: 3565b54722ecc28bc9e2b2ff3ed1f71d, type: 3}
+  allWeapons:
+  - {fileID: 11400000, guid: bfb632123524b4a0fa7663fc196b16c8, type: 2}
+  - {fileID: 11400000, guid: f118a2324a71e4fca8f2b95b8bc295cd, type: 2}
+  - {fileID: 11400000, guid: 74806e77d2703676d97b9860429c3503, type: 2}
+  - {fileID: 11400000, guid: 11bc305216c55a0b092eb68e0d86299f, type: 2}
