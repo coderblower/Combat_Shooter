@@ -108,6 +108,29 @@ namespace CombatStrike.Player
             SpawnProtectionUntil = Time.time + protectionSeconds;
             OnStatsChanged?.Invoke(Health, Armor);
         }
+
+        public void SetNetworkHealth(int hp, int armor)
+        {
+            int clampedHp = Mathf.Clamp(hp, 0, maxHealth);
+            int clampedArm = Mathf.Clamp(armor, 0, maxArmor);
+            if (Health == clampedHp && Armor == clampedArm) return;
+            Health = clampedHp;
+            Armor = clampedArm;
+            OnStatsChanged?.Invoke(Health, Armor);
+        }
+
+        public void ForceNetworkKill(CombatActor killer, string weaponName, bool headshot)
+        {
+            Health = 0;
+            Armor = 0;
+            OnStatsChanged?.Invoke(Health, Armor);
+
+            if (Actor != null) Actor.deaths++;
+            if (killer != null && killer != Actor) killer.kills++;
+
+            OnKilled?.Invoke(Actor, killer, weaponName, headshot);
+            OnAnyActorKilled?.Invoke(Actor, killer, weaponName, headshot);
+        }
     }
 }
 

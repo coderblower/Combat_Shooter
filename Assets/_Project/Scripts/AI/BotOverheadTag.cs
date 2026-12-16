@@ -1,3 +1,4 @@
+using CombatStrike.Modes;
 using CombatStrike.Player;
 using UnityEngine;
 using UnityEngine.UI;
@@ -34,7 +35,10 @@ namespace CombatStrike.AI
             Camera cam = Camera.main;
             if (cam == null) return;
 
-            bool isAlly = actor.team == Team.Blue;
+            Team viewerTeam = (CaptureTheFlagMatch.Instance != null && CaptureTheFlagMatch.Instance.localPlayer != null)
+                ? CaptureTheFlagMatch.Instance.localPlayer.team
+                : Team.Blue;
+            bool isAlly = actor.team == viewerTeam;
             bool show = isAlly;
 
             if (!isAlly)

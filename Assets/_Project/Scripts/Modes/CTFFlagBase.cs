@@ -1,3 +1,4 @@
+using CombatStrike.Networking;
 using CombatStrike.Player;
 using UnityEngine;
 
@@ -29,6 +30,14 @@ namespace CombatStrike.Modes
                 if (ringRenderer.material.HasProperty("_BaseColor"))
                     ringRenderer.material.SetColor("_BaseColor", c);
             }
+
+            if (LanSessionManager.IsHostInMultiplayer && enemyFlag != null && enemyFlag.Carrier != null)
+            {
+                if (Vector3.Distance(transform.position, enemyFlag.Carrier.transform.position) <= 2.25f)
+                {
+                    TryCaptureForActor(enemyFlag.Carrier);
+                }
+            }
         }
 
         private void OnTriggerEnter(Collider other) => CheckCapture(other);
@@ -36,12 +45,18 @@ namespace CombatStrike.Modes
 
         private void CheckCapture(Collider other)
         {
+            if (LanSessionManager.IsClientInMultiplayer) return;
+            var actor = other.GetComponentInParent<CombatActor>();
+            TryCaptureForActor(actor);
+        }
+
+        private void TryCaptureForActor(CombatActor actor)
+        {
             if (CaptureTheFlagMatch.Instance == null || CaptureTheFlagMatch.Instance.Phase != MatchPhase.InProgress)
                 return;
             if (ownFlag == null || enemyFlag == null) return;
             if (!ownFlag.IsAtHome || enemyFlag.Carrier == null) return;
 
-            var actor = other.GetComponentInParent<CombatActor>();
             if (actor == null || actor.team != baseTeam) return;
             if (actor.health == null || actor.health.IsDead) return;
 
@@ -50,6 +65,7 @@ namespace CombatStrike.Modes
                 enemyFlag.CompleteCapture();
                 actor.captures++;
                 CaptureTheFlagMatch.Instance.AddFlagCapture(baseTeam, actor);
+                LanSessionManager.Instance?.NotifyHostFlagEvent("", baseTeam, true);
             }
         }
     }

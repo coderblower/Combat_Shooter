@@ -1,5 +1,6 @@
 using System;
 using CombatStrike.Core;
+using CombatStrike.Networking;
 using CombatStrike.Player;
 using UnityEngine;
 
@@ -42,7 +43,8 @@ namespace CombatStrike.Modes
             {
                 if (Carrier.health == null || Carrier.health.IsDead)
                 {
-                    DropFlag();
+                    if (!LanSessionManager.IsClientInMultiplayer)
+                        DropFlag();
                     return;
                 }
                 // Ride on carrier's back so both FPS player and bots carry visibly without blocking FPS camera
@@ -50,6 +52,23 @@ namespace CombatStrike.Modes
                 transform.position = Carrier.transform.position + backOffset;
                 transform.rotation = Carrier.transform.rotation;
                 return;
+            }
+
+            if (LanSessionManager.IsClientInMultiplayer) return;
+
+            // Host-side proximity check so remote kinematic players also pick up/return flags reliably
+            if (LanSessionManager.IsHostInMultiplayer && CaptureTheFlagMatch.Instance != null && CaptureTheFlagMatch.Instance.Phase == MatchPhase.InProgress)
+            {
+                for (int i = 0; i < CombatActor.ActiveActors.Count; i++)
+                {
+                    var a = CombatActor.ActiveActors[i];
+                    if (a == null || a.health == null || a.health.IsDead) continue;
+                    if (Vector3.Distance(transform.position, a.transform.position) <= 1.85f)
+                    {
+                        TryInteractActor(a);
+                        if (Carrier != null || IsAtHome) break;
+                    }
+                }
             }
 
             if (!IsAtHome && Time.time >= _droppedAt + autoReturnSeconds)
@@ -70,11 +89,16 @@ namespace CombatStrike.Modes
 
         private void TryInteract(Collider other)
         {
+            if (LanSessionManager.IsClientInMultiplayer) return;
+            var actor = other.GetComponentInParent<CombatActor>();
+            TryInteractActor(actor);
+        }
+
+        private void TryInteractActor(CombatActor actor)
+        {
             if (CaptureTheFlagMatch.Instance != null && CaptureTheFlagMatch.Instance.Phase != MatchPhase.InProgress)
                 return;
             if (Carrier != null) return;
-
-            var actor = other.GetComponentInParent<CombatActor>();
             if (actor == null || actor.health == null || actor.health.IsDead) return;
 
             if (actor.team != flagTeam)
@@ -89,7 +113,9 @@ namespace CombatStrike.Modes
 
                 string flagLabel = flagTeam == Team.Blue ? "BLUE FLAG" : "RED FLAG";
                 Color c = actor.team == Team.Blue ? new Color(0.35f, 0.75f, 1f) : new Color(1f, 0.42f, 0.38f);
-                OnFlagAnnouncement?.Invoke($"{actor.displayName} picked up the {flagLabel}!", c);
+                string announcement = $"{actor.displayName} picked up the {flagLabel}!";
+                OnFlagAnnouncement?.Invoke(announcement, c);
+                LanSessionManager.Instance?.NotifyHostFlagEvent(announcement, actor.team, true);
             }
             else if (!IsAtHome)
             {
@@ -121,7 +147,9 @@ namespace CombatStrike.Modes
             _droppedAt = Time.time;
 
             string flagLabel = flagTeam == Team.Blue ? "BLUE FLAG" : "RED FLAG";
-            OnFlagAnnouncement?.Invoke($"{flagLabel} was dropped!", new Color(1f, 0.85f, 0.35f));
+            string dropMsg = $"{flagLabel} was dropped!";
+            OnFlagAnnouncement?.Invoke(dropMsg, new Color(1f, 0.85f, 0.35f));
+            LanSessionManager.Instance?.NotifyHostFlagEvent(dropMsg, flagTeam, false);
         }
 
         public void ReturnToHome(CombatActor returner)
@@ -134,12 +162,34 @@ namespace CombatStrike.Modes
                 ? $"{returner.displayName} returned the {flagLabel}!"
                 : $"{flagLabel} returned to base.";
             OnFlagAnnouncement?.Invoke(msg, new Color(0.75f, 0.88f, 1f));
+            LanSessionManager.Instance?.NotifyHostFlagEvent(msg, flagTeam, false);
         }
 
         public void CompleteCapture()
         {
             ClearCarrierSubscription();
             SnapHome();
+        }
+
+        public void NetworkSetHome()
+        {
+            ClearCarrierSubscription();
+            SnapHome();
+        }
+
+        public void NetworkSetCarried(CombatActor carrier)
+        {
+            if (Carrier == carrier && !IsAtHome) return;
+            ClearCarrierSubscription();
+            Carrier = carrier;
+            IsAtHome = false;
+        }
+
+        public void NetworkSetDropped(Vector3 worldPos)
+        {
+            ClearCarrierSubscription();
+            IsAtHome = false;
+            transform.SetPositionAndRotation(worldPos, Quaternion.identity);
         }
 
         private void ClearCarrierSubscription()

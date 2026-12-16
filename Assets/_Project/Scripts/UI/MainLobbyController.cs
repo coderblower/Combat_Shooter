@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using CombatStrike.Core;
+using CombatStrike.Networking;
 using CombatStrike.Weapons;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -48,6 +49,12 @@ namespace CombatStrike.UI
         private Text _diffBtnText;
         private Text _timeBtnText;
         private Text _scoreBtnText;
+        private InputField _joinIpInput;
+        private InputField _joinNameInput;
+        private Text _joinLanStatusText;
+        private InputField _hostNameInput;
+        private Text _hostLanStatusText;
+        private Text _hostLanBtnText;
 
         private GameObject _loadingOverlay;
         private RectTransform _spinnerRing;
@@ -80,6 +87,10 @@ namespace CombatStrike.UI
 
             BuildLobbyUi();
             PlayerProfile.OnProfileChanged += RefreshLobbyUi;
+            var lan = LanSessionManager.Instance;
+            lan.OnStatusChanged += HandleLanStatusChanged;
+            lan.OnErrorReceived += HandleLanError;
+            lan.OnLobbyReadyToLaunch += HandleLanReadyToLaunch;
             RefreshLobbyUi();
             Refresh3DSoldierWeapon();
 
@@ -95,6 +106,13 @@ namespace CombatStrike.UI
         private void OnDestroy()
         {
             PlayerProfile.OnProfileChanged -= RefreshLobbyUi;
+            if (LanSessionManager.HasInstance)
+            {
+                var lan = LanSessionManager.Instance;
+                lan.OnStatusChanged -= HandleLanStatusChanged;
+                lan.OnErrorReceived -= HandleLanError;
+                lan.OnLobbyReadyToLaunch -= HandleLanReadyToLaunch;
+            }
         }
 
         private static void EnsureEventSystem()
@@ -259,12 +277,25 @@ namespace CombatStrike.UI
             TacticalUiFactory.CreateButton("BtnJoinLobby", root, "JOIN LOBBY", 25f, new Color(0.22f, 0.54f, 0.80f), Color.white, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 250f), new Vector2(276f, 70f), () =>
             {
                 SoundPlayer.PlayUiClick();
+                if (_joinNameInput != null) _joinNameInput.text = PlayerProfile.Data.playerName;
+                if (_joinLanStatusText != null)
+                {
+                    _joinLanStatusText.color = new Color(0.86f, 0.92f, 0.96f);
+                    _joinLanStatusText.text = $"Enter Host LAN IP (port {LanSessionManager.DefaultWsPort}) and click JOIN 1v1.";
+                }
                 _joinLobbyModal.SetActive(true);
             });
 
             TacticalUiFactory.CreateButton("BtnCreateLobby", root, "CREATE LOBBY", 25f, new Color(0.22f, 0.54f, 0.80f), Color.white, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 170f), new Vector2(276f, 70f), () =>
             {
                 SoundPlayer.PlayUiClick();
+                if (_hostNameInput != null) _hostNameInput.text = PlayerProfile.Data.playerName;
+                if (_hostLanStatusText != null)
+                {
+                    string lanIp = LanWebSocketClient.GetLocalLanIPv4();
+                    _hostLanStatusText.text = $"LAN 1v1 (No Bots): Friend opens http://{lanIp}/game (or :8080/game)\nClick HOST 1v1 LAN below and wait for your friend to join.";
+                }
+                RefreshHostButtonLabel();
                 _createLobbyModal.SetActive(true);
             });
 
@@ -276,7 +307,7 @@ namespace CombatStrike.UI
             });
             _modeBtnLabel = modeBtn.GetComponentInChildren<Text>();
 
-            TacticalUiFactory.CreateButton("BtnPlay", root, "PLAY", 32f, new Color(0.96f, 0.78f, 0.04f), new Color(0.08f, 0.08f, 0.08f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 26f), new Vector2(276f, 82f), StartMatchTransition);
+            TacticalUiFactory.CreateButton("BtnPlay", root, "PLAY", 32f, new Color(0.96f, 0.78f, 0.04f), new Color(0.08f, 0.08f, 0.08f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 26f), new Vector2(276f, 82f), StartOfflineMatchTransition);
 
             // Toast notification banner at top-center
             _toastText = TacticalUiFactory.CreateText("ToastBanner", root, "", 24f, new Color(0.55f, 1f, 0.62f), TextAnchor.MiddleCenter, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -26f), new Vector2(680f, 42f));
@@ -449,9 +480,42 @@ namespace CombatStrike.UI
             var overlay = TacticalUiFactory.CreatePanel("JoinLobbyModal", root, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, new Color(0.03f, 0.04f, 0.06f, 0.84f));
             _joinLobbyModal = overlay.gameObject;
 
-            var win = TacticalUiFactory.CreatePanel("JoinBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(820f, 470f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
-            TacticalUiFactory.CreateText("Hdr", win.transform, "ACTIVE TACTICAL LOBBIES", 30f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(28f, -22f), new Vector2(-120f, 42f));
-            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () => _joinLobbyModal.SetActive(false));
+            var win = TacticalUiFactory.CreatePanel("JoinBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(840f, 590f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
+            TacticalUiFactory.CreateText("Hdr", win.transform, "JOIN LAN 1v1 OR OFFLINE BOT ROOM", 28f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(28f, -20f), new Vector2(-120f, 40f));
+            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
+            {
+                if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
+                    LanSessionManager.Instance.Disconnect();
+                _joinLobbyModal.SetActive(false);
+            });
+
+            // --- LAN 1v1 REAL PLAYER JOIN PANEL ---
+            var lanBox = TacticalUiFactory.CreatePanel("LanJoinBox", win.transform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -84f), new Vector2(784f, 176f), new Color(0.14f, 0.20f, 0.28f, 0.96f));
+            TacticalUiFactory.CreateText("LanHdr", lanBox.transform, "LAN 1v1 REAL PLAYER (NO BOTS)", 21f, new Color(0.45f, 0.85f, 1f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(18f, -10f), new Vector2(-36f, 28f));
+
+            TacticalUiFactory.CreateText("IpLbl", lanBox.transform, "HOST IP:", 17f, new Color(0.84f, 0.88f, 0.92f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(18f, -50f), new Vector2(90f, 36f));
+            _joinIpInput = TacticalUiFactory.CreateInputField("InputHostIp", lanBox.transform, LanWebSocketClient.GetDefaultHostAddress(), "e.g. 10.10.10.179", 19f, new Color(0.07f, 0.09f, 0.12f), Color.white, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(110f, -48f), new Vector2(215f, 40f));
+
+            TacticalUiFactory.CreateText("NameLbl", lanBox.transform, "NAME:", 17f, new Color(0.84f, 0.88f, 0.92f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(342f, -50f), new Vector2(74f, 36f));
+            _joinNameInput = TacticalUiFactory.CreateInputField("InputJoinName", lanBox.transform, PlayerProfile.Data.playerName, "Your Name", 19f, new Color(0.07f, 0.09f, 0.12f), Color.white, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(416f, -48f), new Vector2(170f, 40f));
+
+            TacticalUiFactory.CreateButton("BtnJoinLan1v1", lanBox.transform, "JOIN 1v1", 21f, new Color(0.22f, 0.72f, 0.34f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-16f, -44f), new Vector2(172f, 48f), () =>
+            {
+                SoundPlayer.PlayUiClick();
+                string ip = _joinIpInput != null ? _joinIpInput.text.Trim() : LanWebSocketClient.GetDefaultHostAddress();
+                string pname = _joinNameInput != null ? _joinNameInput.text.Trim() : PlayerProfile.Data.playerName;
+                if (!string.IsNullOrEmpty(pname))
+                {
+                    PlayerProfile.Data.playerName = pname;
+                    PlayerProfile.Save();
+                }
+                LanSessionManager.Instance.Join1v1(ip, PlayerProfile.Data.playerName);
+            });
+
+            _joinLanStatusText = TacticalUiFactory.CreateText("LanJoinStatus", lanBox.transform, $"Enter Host LAN IP (port {LanSessionManager.DefaultWsPort}) and click JOIN 1v1.", 17f, new Color(0.86f, 0.92f, 0.96f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0f, 0f), new Vector2(18f, 14f), new Vector2(-36f, 34f), false);
+
+            // --- OFFLINE AI ROOMS ---
+            TacticalUiFactory.CreateText("BotsHdr", win.transform, "OFFLINE PRACTICE ROOMS (5v5 AI BOTS)", 19f, new Color(0.76f, 0.80f, 0.86f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(28f, -276f), new Vector2(-56f, 28f));
 
             string[] rooms =
             {
@@ -464,14 +528,14 @@ namespace CombatStrike.UI
             for (int i = 0; i < rooms.Length; i++)
             {
                 int d = diffs[i];
-                var row = TacticalUiFactory.CreatePanel($"Room_{i}", win.transform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -100f - i * 102f), new Vector2(760f, 84f), new Color(0.16f, 0.19f, 0.24f, 0.95f));
-                TacticalUiFactory.CreateText("Info", row.transform, rooms[i], 20f, new Color(0.90f, 0.93f, 0.96f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(20f, 0f), new Vector2(-180f, 0f), false);
-                TacticalUiFactory.CreateButton("JoinBtn", row.transform, "JOIN", 22f, new Color(0.24f, 0.66f, 0.28f), Color.white, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(130f, 52f), () =>
+                var row = TacticalUiFactory.CreatePanel($"Room_{i}", win.transform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -312f - i * 86f), new Vector2(784f, 74f), new Color(0.16f, 0.19f, 0.24f, 0.95f));
+                TacticalUiFactory.CreateText("Info", row.transform, rooms[i], 19f, new Color(0.90f, 0.93f, 0.96f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(1f, 1f), new Vector2(0f, 0.5f), new Vector2(20f, 0f), new Vector2(-180f, 0f), false);
+                TacticalUiFactory.CreateButton("JoinBtn", row.transform, "PLAY", 21f, new Color(0.24f, 0.56f, 0.82f), Color.white, new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(1f, 0.5f), new Vector2(-18f, 0f), new Vector2(130f, 48f), () =>
                 {
                     PlayerProfile.Data.botDifficulty = d;
                     PlayerProfile.Save();
                     _joinLobbyModal.SetActive(false);
-                    StartMatchTransition();
+                    StartOfflineMatchTransition();
                 });
             }
 
@@ -483,21 +547,30 @@ namespace CombatStrike.UI
             var overlay = TacticalUiFactory.CreatePanel("CreateLobbyModal", root, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, new Color(0.03f, 0.04f, 0.06f, 0.84f));
             _createLobbyModal = overlay.gameObject;
 
-            var win = TacticalUiFactory.CreatePanel("CreateBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(640f, 450f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
-            TacticalUiFactory.CreateText("Hdr", win.transform, "CREATE CUSTOM CTF MATCH", 28f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(26f, -22f), new Vector2(-110f, 40f));
-            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () => _createLobbyModal.SetActive(false));
+            var win = TacticalUiFactory.CreatePanel("CreateBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(720f, 580f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
+            TacticalUiFactory.CreateText("Hdr", win.transform, "CREATE MATCH (LAN 1v1 OR OFFLINE 5v5)", 26f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(26f, -20f), new Vector2(-110f, 40f));
+            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
+            {
+                if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
+                    LanSessionManager.Instance.Disconnect();
+                _createLobbyModal.SetActive(false);
+                RefreshHostButtonLabel();
+            });
+
+            TacticalUiFactory.CreateText("HostNameLbl", win.transform, "PLAYER NAME:", 18f, new Color(0.84f, 0.88f, 0.92f), TextAnchor.MiddleLeft, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(-260f, -82f), new Vector2(160f, 38f));
+            _hostNameInput = TacticalUiFactory.CreateInputField("InputHostName", win.transform, PlayerProfile.Data.playerName, "Your Name", 19f, new Color(0.07f, 0.09f, 0.12f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, 1f), new Vector2(-95f, -80f), new Vector2(355f, 42f));
 
             string[] diffNames = { "EASY", "NORMAL", "HARD" };
-            var b1 = TacticalUiFactory.CreateButton("BtnDiff", win.transform, $"BOT DIFFICULTY: {diffNames[Mathf.Clamp(PlayerProfile.Data.botDifficulty, 0, 2)]}", 21f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -100f), new Vector2(480f, 56f), () =>
+            var b1 = TacticalUiFactory.CreateButton("BtnDiff", win.transform, $"BOT DIFFICULTY (5v5 ONLY): {diffNames[Mathf.Clamp(PlayerProfile.Data.botDifficulty, 0, 2)]}", 19f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -138f), new Vector2(520f, 48f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 PlayerProfile.Data.botDifficulty = (PlayerProfile.Data.botDifficulty + 1) % 3;
                 PlayerProfile.Save();
-                _diffBtnText.text = $"BOT DIFFICULTY: {diffNames[PlayerProfile.Data.botDifficulty]}";
+                _diffBtnText.text = $"BOT DIFFICULTY (5v5 ONLY): {diffNames[PlayerProfile.Data.botDifficulty]}";
             });
             _diffBtnText = b1.GetComponentInChildren<Text>();
 
-            var b2 = TacticalUiFactory.CreateButton("BtnTime", win.transform, $"MATCH TIMER: {PlayerProfile.Data.matchMinutes}:00", 21f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -174f), new Vector2(480f, 56f), () =>
+            var b2 = TacticalUiFactory.CreateButton("BtnTime", win.transform, $"MATCH TIMER: {PlayerProfile.Data.matchMinutes}:00", 20f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -198f), new Vector2(520f, 48f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 PlayerProfile.Data.matchMinutes = PlayerProfile.Data.matchMinutes == 4 ? 6 : (PlayerProfile.Data.matchMinutes == 6 ? 3 : 4);
@@ -506,7 +579,7 @@ namespace CombatStrike.UI
             });
             _timeBtnText = b2.GetComponentInChildren<Text>();
 
-            var b3 = TacticalUiFactory.CreateButton("BtnScore", win.transform, $"FLAGS TO WIN: {PlayerProfile.Data.scoreToWin}", 21f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -248f), new Vector2(480f, 56f), () =>
+            var b3 = TacticalUiFactory.CreateButton("BtnScore", win.transform, $"FLAGS TO WIN: {PlayerProfile.Data.scoreToWin}", 20f, new Color(0.20f, 0.24f, 0.30f), Color.white, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -258f), new Vector2(520f, 48f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 PlayerProfile.Data.scoreToWin = PlayerProfile.Data.scoreToWin == 3 ? 5 : (PlayerProfile.Data.scoreToWin == 5 ? 1 : 3);
@@ -515,13 +588,86 @@ namespace CombatStrike.UI
             });
             _scoreBtnText = b3.GetComponentInChildren<Text>();
 
-            TacticalUiFactory.CreateButton("BtnLaunchCustom", win.transform, "START 5v5 MATCH", 25f, new Color(0.96f, 0.78f, 0.04f), new Color(0.08f, 0.08f, 0.08f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 36f), new Vector2(360f, 68f), () =>
+            // LAN 1v1 Info & Status Banner
+            string lanIp = LanWebSocketClient.GetLocalLanIPv4();
+            var lanInfoBox = TacticalUiFactory.CreatePanel("HostLanStatusBox", win.transform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -326f), new Vector2(640f, 96f), new Color(0.14f, 0.20f, 0.28f, 0.95f));
+            _hostLanStatusText = TacticalUiFactory.CreateText("HostLanStatus", lanInfoBox.transform,
+                $"LAN 1v1 (No Bots): Friend opens http://{lanIp}/game (or :8080/game)\nClick HOST 1v1 LAN below and wait for your friend to join.",
+                17f, new Color(0.75f, 0.92f, 1f), TextAnchor.MiddleCenter, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-24f, -10f), false);
+            _hostLanStatusText.horizontalOverflow = HorizontalWrapMode.Wrap;
+
+            var hostBtn = TacticalUiFactory.CreateButton("BtnHostLan1v1", win.transform, "HOST 1v1 LAN", 22f, new Color(0.22f, 0.68f, 0.34f), Color.white, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(1f, 0f), new Vector2(-12f, 34f), new Vector2(305f, 68f), () =>
+            {
+                SoundPlayer.PlayUiClick();
+                var lan = LanSessionManager.Instance;
+                if (lan.SessionState == LanSessionState.HostingWaiting || lan.SessionState == LanSessionState.Connecting)
+                {
+                    lan.Disconnect();
+                    RefreshHostButtonLabel();
+                    return;
+                }
+                string pname = _hostNameInput != null ? _hostNameInput.text.Trim() : PlayerProfile.Data.playerName;
+                if (!string.IsNullOrEmpty(pname))
+                {
+                    PlayerProfile.Data.playerName = pname;
+                    PlayerProfile.Save();
+                }
+#if UNITY_WEBGL && !UNITY_EDITOR
+                string hostTarget = LanWebSocketClient.GetDefaultHostAddress();
+#else
+                string hostTarget = "127.0.0.1";
+#endif
+                lan.StartHosting1v1(hostTarget, PlayerProfile.Data.playerName, PlayerProfile.Data.matchMinutes, PlayerProfile.Data.scoreToWin);
+                RefreshHostButtonLabel();
+            });
+            _hostLanBtnText = hostBtn.GetComponentInChildren<Text>();
+
+            TacticalUiFactory.CreateButton("BtnLaunchCustom", win.transform, "OFFLINE 5v5 BOTS", 22f, new Color(0.96f, 0.78f, 0.04f), new Color(0.08f, 0.08f, 0.08f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 0f), new Vector2(12f, 34f), new Vector2(305f, 68f), () =>
             {
                 _createLobbyModal.SetActive(false);
-                StartMatchTransition();
+                StartOfflineMatchTransition();
             });
 
             _createLobbyModal.SetActive(false);
+        }
+
+        private void RefreshHostButtonLabel()
+        {
+            if (_hostLanBtnText == null) return;
+            bool waiting = LanSessionManager.HasInstance &&
+                (LanSessionManager.Instance.SessionState == LanSessionState.HostingWaiting ||
+                 LanSessionManager.Instance.SessionState == LanSessionState.Connecting);
+            _hostLanBtnText.text = waiting ? "CANCEL HOST" : "HOST 1v1 LAN";
+        }
+
+        private void HandleLanStatusChanged(string status)
+        {
+            if (_joinLanStatusText != null) _joinLanStatusText.text = status;
+            if (_hostLanStatusText != null && !string.IsNullOrEmpty(status))
+                _hostLanStatusText.text = status;
+            RefreshHostButtonLabel();
+        }
+
+        private void HandleLanError(string errorMsg)
+        {
+            ShowToast(errorMsg);
+            if (_joinLanStatusText != null)
+            {
+                _joinLanStatusText.text = errorMsg;
+                _joinLanStatusText.color = new Color(1f, 0.45f, 0.40f);
+            }
+            if (_hostLanStatusText != null)
+            {
+                _hostLanStatusText.text = errorMsg;
+            }
+            RefreshHostButtonLabel();
+        }
+
+        private void HandleLanReadyToLaunch()
+        {
+            if (_joinLobbyModal != null) _joinLobbyModal.SetActive(false);
+            if (_createLobbyModal != null) _createLobbyModal.SetActive(false);
+            StartMatchTransition();
         }
 
         private void BuildLoadingOverlay(Transform root)
@@ -659,6 +805,15 @@ namespace CombatStrike.UI
                 _toastText.text = msg;
                 _toastTimer = 3.2f;
             }
+        }
+
+        public void StartOfflineMatchTransition()
+        {
+            if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
+            {
+                LanSessionManager.Instance.Disconnect();
+            }
+            StartMatchTransition();
         }
 
         public void StartMatchTransition()

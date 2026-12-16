@@ -98,5 +98,39 @@ namespace CombatStrike.UI
             CreateText("Label", img.transform, label, fontSize, textColor, TextAnchor.MiddleCenter, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, true);
             return btn;
         }
+
+        public static InputField CreateInputField(string name, Transform parent, string defaultText, string placeholder, float fontSize, Color bgColor, Color textColor, Vector2 anchorMin, Vector2 anchorMax, Vector2 pivot, Vector2 pos, Vector2 size)
+        {
+            var bg = CreatePanel(name, parent, anchorMin, anchorMax, pivot, pos, size, bgColor);
+            bg.raycastTarget = true;
+
+            var phRt = CreateRect("Placeholder", bg.transform, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-20f, -8f));
+            var phTxt = phRt.gameObject.AddComponent<Text>();
+            phTxt.font = GetBuiltinFont();
+            phTxt.text = placeholder;
+            phTxt.fontSize = Mathf.RoundToInt(fontSize);
+            phTxt.color = new Color(textColor.r, textColor.g, textColor.b, 0.42f);
+            phTxt.alignment = TextAnchor.MiddleLeft;
+            phTxt.fontStyle = FontStyle.Italic;
+            phTxt.supportRichText = false;
+            phTxt.raycastTarget = false;
+
+            var txtRt = CreateRect("Text", bg.transform, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(-20f, -8f));
+            var txt = txtRt.gameObject.AddComponent<Text>();
+            txt.font = GetBuiltinFont();
+            txt.text = defaultText;
+            txt.fontSize = Mathf.RoundToInt(fontSize);
+            txt.color = textColor;
+            txt.alignment = TextAnchor.MiddleLeft;
+            txt.supportRichText = false;
+            txt.raycastTarget = false;
+
+            var input = bg.gameObject.AddComponent<InputField>();
+            input.targetGraphic = bg;
+            input.textComponent = txt;
+            input.placeholder = phTxt;
+            input.text = defaultText ?? "";
+            return input;
+        }
     }
 }

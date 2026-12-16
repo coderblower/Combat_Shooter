@@ -1,4 +1,5 @@
 using CombatStrike.Core;
+using CombatStrike.Networking;
 using CombatStrike.Player;
 using UnityEngine;
 
@@ -11,6 +12,7 @@ namespace CombatStrike.Weapons
         public float blastRadius = 7.5f;
         public float maxDamage = 115f;
         public GameObject explosionVfxPrefab;
+        public bool remoteVisualOnly;
 
         private CombatActor _thrower;
         private float _explodeAt;
@@ -55,6 +57,7 @@ namespace CombatStrike.Weapons
             {
                 var actor = snapshot[i];
                 if (actor == null || actor.health == null || actor.health.IsDead) continue;
+                if (LanSessionManager.IsMultiplayerActive && !actor.isLocalPlayer) continue;
 
                 Vector3 targetPos = actor.GetChestPosition();
                 float dist = Vector3.Distance(center, targetPos);

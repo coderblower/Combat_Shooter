@@ -380,9 +380,19 @@ namespace CombatStrike.UI
                 _endMatchRoot.SetActive(ended);
                 if (ended && match != null)
                 {
-                    bool won = match.BlueScore >= match.RedScore;
-                    _endTitleText.text = won ? "BLUE TEAM VICTORY!" : "DEFEAT";
-                    _endTitleText.color = won ? new Color(0.98f, 0.78f, 0.20f) : new Color(1f, 0.36f, 0.32f);
+                    bool isRed = localPlayer != null && localPlayer.team == Team.Red;
+                    bool won = isRed ? (match.RedScore > match.BlueScore) : (match.BlueScore > match.RedScore);
+                    bool draw = match.BlueScore == match.RedScore;
+                    if (draw)
+                    {
+                        _endTitleText.text = "DRAW MATCH";
+                        _endTitleText.color = new Color(0.92f, 0.92f, 0.94f);
+                    }
+                    else
+                    {
+                        _endTitleText.text = won ? (isRed ? "RED TEAM VICTORY!" : "BLUE TEAM VICTORY!") : "DEFEAT";
+                        _endTitleText.color = won ? new Color(0.98f, 0.78f, 0.20f) : new Color(1f, 0.36f, 0.32f);
+                    }
                     int k = localPlayer != null ? localPlayer.kills : 0;
                     int d = localPlayer != null ? localPlayer.deaths : 0;
                     int c = localPlayer != null ? localPlayer.captures : 0;
@@ -508,7 +518,14 @@ namespace CombatStrike.UI
             // Objective prompt update
             if (match != null && _objectiveText != null && localPlayer != null)
             {
-                if (match.redFlag != null && match.redFlag.Carrier == localPlayer)
+                if (localPlayer.team == Team.Red && match.blueFlag != null && match.blueFlag.Carrier == localPlayer)
+                {
+                    _objectiveText.text = match.redFlag != null && match.redFlag.IsAtHome
+                        ? "RETURN BLUE FLAG TO YOUR RED RING!"
+                        : "RECOVER YOUR RED FLAG TO SCORE!";
+                    _objectiveText.color = new Color(0.35f, 0.92f, 0.55f);
+                }
+                else if (localPlayer.team == Team.Blue && match.redFlag != null && match.redFlag.Carrier == localPlayer)
                 {
                     _objectiveText.text = match.blueFlag != null && match.blueFlag.IsAtHome
                         ? "RETURN RED FLAG TO YOUR BLUE RING!"

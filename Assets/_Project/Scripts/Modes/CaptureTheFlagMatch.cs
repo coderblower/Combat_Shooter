@@ -2,9 +2,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using CombatStrike.Core;
+using CombatStrike.Networking;
 using CombatStrike.Player;
 using CombatStrike.Weapons;
 using UnityEngine;
+using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 namespace CombatStrike.Modes
@@ -161,10 +163,39 @@ namespace CombatStrike.Modes
 
             if (IsPaused) return;
 
+            // Re-lock cursor on click in WebGL / standalone during active gameplay
+            if (Cursor.lockState != CursorLockMode.Locked && Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame)
+            {
+                LockCursor(true);
+            }
+
             TimeRemaining -= Time.deltaTime;
             if (TimeRemaining <= 0f)
             {
                 TimeRemaining = 0f;
+                if (!LanSessionManager.IsClientInMultiplayer)
+                    EndMatch();
+            }
+        }
+
+        public void ConfigureMultiplayerRules(float durationSeconds, int targetScore)
+        {
+            matchDurationSeconds = Mathf.Max(60f, durationSeconds);
+            scoreToWin = Mathf.Clamp(targetScore, 1, 10);
+            TimeRemaining = matchDurationSeconds;
+        }
+
+        public void ApplyNetworkMatchSync(MatchPhase hostPhase, float hostTimeRemaining, int hostBlueScore, int hostRedScore)
+        {
+            TimeRemaining = Mathf.Max(0f, hostTimeRemaining);
+            if (BlueScore != hostBlueScore || RedScore != hostRedScore)
+            {
+                BlueScore = hostBlueScore;
+                RedScore = hostRedScore;
+                OnScoreChanged?.Invoke(BlueScore, RedScore);
+            }
+            if (hostPhase == MatchPhase.Ended && Phase != MatchPhase.Ended)
+            {
                 EndMatch();
             }
         }
@@ -173,7 +204,7 @@ namespace CombatStrike.Modes
         {
             if (Phase == MatchPhase.Ended) paused = false;
             IsPaused = paused;
-            Time.timeScale = paused ? 0f : 1f;
+            Time.timeScale = (paused && !LanSessionManager.IsMultiplayerActive) ? 0f : 1f;
             if (localPlayer != null)
             {
                 var input = localPlayer.GetComponent<PlayerInputReader>();
@@ -313,9 +344,11 @@ namespace CombatStrike.Modes
             if (!_resultsRecorded)
             {
                 _resultsRecorded = true;
-                bool blueWon = BlueScore >= RedScore;
+                bool playerWon = localPlayer != null && localPlayer.team == Team.Red
+                    ? (RedScore >= BlueScore)
+                    : (BlueScore >= RedScore);
                 int caps = localPlayer != null ? localPlayer.captures : 0;
-                PlayerProfile.RecordMatchCompleted(blueWon, caps);
+                PlayerProfile.RecordMatchCompleted(playerWon, caps);
             }
 
             LockCursor(false);
@@ -329,6 +362,11 @@ namespace CombatStrike.Modes
 
         public void RestartMatch()
         {
+            if (LanSessionManager.IsMultiplayerActive)
+            {
+                LanSessionManager.Instance.RequestRematch();
+                return;
+            }
             Time.timeScale = 1f;
             ObjectPool.ClearAll();
             SceneManager.LoadScene(SceneManager.GetActiveScene().name);
@@ -336,6 +374,10 @@ namespace CombatStrike.Modes
 
         public void ReturnToMainMenu()
         {
+            if (LanSessionManager.HasInstance)
+            {
+                LanSessionManager.Instance.Disconnect();
+            }
             Time.timeScale = 1f;
             LockCursor(false);
             ObjectPool.ClearAll();

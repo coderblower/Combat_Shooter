@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using CombatStrike.Core;
+using CombatStrike.Networking;
 using CombatStrike.Player;
 using UnityEngine;
 
@@ -63,6 +64,9 @@ namespace CombatStrike.Weapons
         public event Action<int, int, bool> OnAmmoChanged; // mag, reserve, reloading
         public event Action<int, WeaponConfig, WeaponConfig> OnSlotChanged; // activeIdx, slot0, slot1
         public event Action<int> OnGrenadesChanged;
+        public event Action<Vector3, Vector3, Vector3, bool, string> OnLocalWeaponFired;
+        public event Action OnLocalReloadStarted;
+        public event Action<Vector3, Vector3> OnLocalGrenadeThrown;
         public static event Action<bool> OnLocalHitConfirmed; // true = headshot
 
         private void Awake()
@@ -347,10 +351,13 @@ namespace CombatStrike.Weapons
 
             int mask = ~LayerMask.GetMask("Player", "ViewModel", "Minimap", "Ignore Raycast", "Pickup");
             Vector3 endPoint = camT.position + dir * cfg.range;
+            Vector3 hitNormal = Vector3.up;
+            bool hitEnvironment = false;
 
             if (Physics.Raycast(camT.position, dir, out RaycastHit hit, cfg.range, mask, QueryTriggerInteraction.Ignore))
             {
                 endPoint = hit.point;
+                hitNormal = hit.normal;
                 var hb = hit.collider.GetComponent<Hitbox>();
                 if (hb == null) hb = hit.collider.GetComponentInParent<Hitbox>();
 
@@ -360,7 +367,17 @@ namespace CombatStrike.Weapons
                     float falloff = Mathf.Lerp(1f, 0.65f, dist01);
                     bool willHitEnemy = hb.ownerHealth.ActorTeam != (_actor != null ? _actor.team : Team.Blue);
 
-                    hb.ownerHealth.TakeDamage(cfg.damage * falloff, hb.zone, _actor, cfg.displayName, hit.point);
+                    if (LanSessionManager.IsMultiplayerActive && hb.ownerHealth.Actor != null && !hb.ownerHealth.Actor.isLocalPlayer)
+                    {
+                        if (willHitEnemy && !hb.ownerHealth.IsDead)
+                        {
+                            LanSessionManager.Instance.ReportDamageDealtToRemote(cfg.damage * falloff, hb.zone, cfg.displayName, hit.point);
+                        }
+                    }
+                    else
+                    {
+                        hb.ownerHealth.TakeDamage(cfg.damage * falloff, hb.zone, _actor, cfg.displayName, hit.point);
+                    }
 
                     if (willHitEnemy)
                     {
@@ -376,6 +393,7 @@ namespace CombatStrike.Weapons
                 }
                 else
                 {
+                    hitEnvironment = true;
                     if (cfg.wallImpactPrefab != null)
                         ObjectPool.Spawn(cfg.wallImpactPrefab, hit.point, Quaternion.LookRotation(hit.normal), 1.6f);
 
@@ -386,6 +404,9 @@ namespace CombatStrike.Weapons
                         SoundPlayer.Play3D(AudioBank.Pick(SoundPlayer.Instance.bank.bulletImpactClips), hit.point, 0.55f, 25f);
                 }
             }
+
+            Vector3 muzPos = slot.muzzlePoint != null ? slot.muzzlePoint.position : camT.position + camT.forward * 0.5f;
+            OnLocalWeaponFired?.Invoke(muzPos, endPoint, hitNormal, hitEnvironment, cfg.weaponId);
 
             // Tracer streak from muzzle to hit point
             if (slot.muzzlePoint != null && tracerMaterial != null)
@@ -434,6 +455,7 @@ namespace CombatStrike.Weapons
             _isReloading = true;
             _reloadProgress = 0f;
             NotifyAmmo();
+            OnLocalReloadStarted?.Invoke();
 
             SoundPlayer.Play2D(slot.config.reloadClip, 0.8f, 0.02f);
 
@@ -468,6 +490,7 @@ namespace CombatStrike.Weapons
 
             FragGrenade g = Instantiate(grenadePrefab, spawnPos, Quaternion.identity);
             g.Arm(_actor, throwVel);
+            OnLocalGrenadeThrown?.Invoke(spawnPos, throwVel);
 
             _recoilRotKick += new Vector3(8f, -6f, 0f);
         }

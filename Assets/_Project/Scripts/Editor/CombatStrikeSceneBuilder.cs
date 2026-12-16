@@ -44,8 +44,39 @@ namespace CombatStrike.EditorTools
             public RenderTexture minimapRt;
         }
 
+        private const string DesertTownScenePath = SceneDir + "/Map_DesertTown.unity";
+
         [MenuItem("CombatStrike/Build All Assets & Scenes")]
         public static void BuildAllAssetsAndScenes()
+        {
+            BuildAllAssetsAndScenesInternal(forceRebuildDesertTown: false);
+        }
+
+        [MenuItem("CombatStrike/Danger Zone/Force Rebuild Map_DesertTown (Overwrites Manual Edits)")]
+        public static void ForceRebuildDesertTownScene()
+        {
+            if (Application.isBatchMode)
+            {
+                Debug.LogWarning("[CombatStrikeSceneBuilder] ForceRebuildDesertTownScene blocked in batchmode to protect manual edits.");
+                return;
+            }
+
+            bool confirmed = EditorUtility.DisplayDialog(
+                "Overwrite Map_DesertTown.unity?",
+                "This will permanently overwrite Assets/_Project/Scenes/Map_DesertTown.unity with the procedurally generated scene and ERASE any manual level design edits.\n\nAre you sure you want to continue?",
+                "Overwrite Map_DesertTown",
+                "Cancel");
+
+            if (!confirmed)
+            {
+                Debug.Log("[CombatStrikeSceneBuilder] Force rebuild of Map_DesertTown.unity cancelled by user.");
+                return;
+            }
+
+            BuildAllAssetsAndScenesInternal(forceRebuildDesertTown: true);
+        }
+
+        private static void BuildAllAssetsAndScenesInternal(bool forceRebuildDesertTown)
         {
             EnsureDirs();
             ConfigureUrpRenderPipeline();
@@ -59,17 +90,25 @@ namespace CombatStrike.EditorTools
             BuildAnimators(a);
             BuildAudioAndWeapons(a);
             BuildMainMenuScene(a);
-            BuildDesertTownMatchScene(a);
+
+            if (forceRebuildDesertTown || !File.Exists(DesertTownScenePath))
+            {
+                BuildDesertTownMatchScene(a);
+            }
+            else
+            {
+                Debug.Log("[CombatStrikeSceneBuilder] Protected manual map: skipped rebuilding existing " + DesertTownScenePath + ". Use 'CombatStrike/Danger Zone/Force Rebuild Map_DesertTown (Overwrites Manual Edits)' to overwrite intentionally.");
+            }
 
             EditorBuildSettings.scenes = new[]
             {
                 new EditorBuildSettingsScene(SceneDir + "/MainMenu.unity", true),
-                new EditorBuildSettingsScene(SceneDir + "/Map_DesertTown.unity", true)
+                new EditorBuildSettingsScene(DesertTownScenePath, true)
             };
 
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
-            Debug.Log("[CombatStrikeSceneBuilder] Successfully built all assets, MainMenu, and Map_DesertTown!");
+            Debug.Log("[CombatStrikeSceneBuilder] BuildAllAssetsAndScenes completed!");
         }
 
         public static void BuildAllAndLinuxPlayer()
@@ -98,6 +137,37 @@ namespace CombatStrike.EditorTools
                 Debug.Log($"[CombatStrikeSceneBuilder] Linux Build SUCCEEDED: {exePath} ({report.summary.totalSize / (1024 * 1024)} MB)");
             else
                 Debug.LogError($"[CombatStrikeSceneBuilder] Linux Build FAILED: {report.summary.result} (errors: {report.summary.totalErrors})");
+        }
+
+        [MenuItem("CombatStrike/Build WebGL Player (Builds/WebGL)")]
+        public static void BuildWebGLPlayer()
+        {
+            string outDir = "Builds/WebGL";
+            Directory.CreateDirectory(outDir);
+
+            PlayerSettings.runInBackground = true;
+            PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Disabled;
+            PlayerSettings.WebGL.decompressionFallback = false;
+
+            var opts = new BuildPlayerOptions
+            {
+                scenes = new[] { SceneDir + "/MainMenu.unity", DesertTownScenePath },
+                locationPathName = outDir,
+                target = BuildTarget.WebGL,
+                options = BuildOptions.None
+            };
+
+            var report = BuildPipeline.BuildPlayer(opts);
+            if (report.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded)
+                Debug.Log($"[CombatStrikeSceneBuilder] WebGL Build SUCCEEDED: {outDir} ({report.summary.totalSize / (1024 * 1024)} MB)");
+            else
+                Debug.LogError($"[CombatStrikeSceneBuilder] WebGL Build FAILED: {report.summary.result} (errors: {report.summary.totalErrors})");
+        }
+
+        public static void BuildLinuxAndWebGLPlayers()
+        {
+            BuildLinuxStandalone();
+            BuildWebGLPlayer();
         }
 
         private static void EnsureDirs()
