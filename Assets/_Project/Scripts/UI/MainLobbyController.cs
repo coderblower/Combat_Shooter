@@ -5,6 +5,7 @@ using CombatStrike.Networking;
 using CombatStrike.Weapons;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
 using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -153,6 +154,32 @@ namespace CombatStrike.UI
                 _toastTimer -= Time.deltaTime;
                 if (_toastTimer <= 0f) _toastText.text = "";
             }
+
+            // Allow Escape key to dismiss any open lobby modal
+            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+            {
+                if (_dailyRewardModal != null && _dailyRewardModal.activeSelf)
+                {
+                    _dailyRewardModal.SetActive(false);
+                }
+                else if (_arsenalModal != null && _arsenalModal.activeSelf)
+                {
+                    _arsenalModal.SetActive(false);
+                }
+                else if (_joinLobbyModal != null && _joinLobbyModal.activeSelf)
+                {
+                    if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
+                        LanSessionManager.Instance.Disconnect();
+                    _joinLobbyModal.SetActive(false);
+                }
+                else if (_createLobbyModal != null && _createLobbyModal.activeSelf)
+                {
+                    if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
+                        LanSessionManager.Instance.Disconnect();
+                    _createLobbyModal.SetActive(false);
+                    RefreshHostButtonLabel();
+                }
+            }
         }
 
         private void BuildLobbyUi()
@@ -299,11 +326,11 @@ namespace CombatStrike.UI
                 _createLobbyModal.SetActive(true);
             });
 
-            var modeBtn = TacticalUiFactory.CreateButton("BtnModeSelect", root, "RANDOM              ▼", 20f, new Color(0.88f, 0.89f, 0.91f), new Color(0.10f, 0.11f, 0.13f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 118f), new Vector2(276f, 42f), () =>
+            var modeBtn = TacticalUiFactory.CreateButton("BtnModeSelect", root, "RANDOM              v", 20f, new Color(0.88f, 0.89f, 0.91f), new Color(0.10f, 0.11f, 0.13f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-18f, 118f), new Vector2(276f, 42f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 _selectedModeIdx = (_selectedModeIdx + 1) % _modeNames.Length;
-                if (_modeBtnLabel != null) _modeBtnLabel.text = $"{_modeNames[_selectedModeIdx]}   ▼";
+                if (_modeBtnLabel != null) _modeBtnLabel.text = $"{_modeNames[_selectedModeIdx]}   v";
             });
             _modeBtnLabel = modeBtn.GetComponentInChildren<Text>();
 
@@ -325,6 +352,13 @@ namespace CombatStrike.UI
             // Exact 7-Day Daily Reward Modal matching frame 00:00 of the screencast!
             var overlay = TacticalUiFactory.CreatePanel("DailyRewardModal", root, Vector2.zero, Vector2.one, new Vector2(0.5f, 0.5f), Vector2.zero, Vector2.zero, new Color(0.03f, 0.04f, 0.05f, 0.62f));
             _dailyRewardModal = overlay.gameObject;
+            var backdropBtn = overlay.gameObject.AddComponent<Button>();
+            backdropBtn.transition = Selectable.Transition.None;
+            backdropBtn.onClick.AddListener(() =>
+            {
+                SoundPlayer.PlayUiClick();
+                _dailyRewardModal.SetActive(false);
+            });
 
             var board = TacticalUiFactory.CreateRect("RewardGridBoard", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(-20f, 10f), new Vector2(1060f, 680f));
 
@@ -376,18 +410,25 @@ namespace CombatStrike.UI
                 TacticalUiFactory.CreateText("ValTxt", card.transform, bottomVals[i], 28f, valCol, TextAnchor.MiddleCenter, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 24f), new Vector2(0f, 40f));
             }
 
-            _dailyClaimButton = TacticalUiFactory.CreateButton("BtnClaimDaily", overlay.transform, "CLAIM TODAY'S REWARD", 24f, new Color(0.22f, 0.72f, 0.30f), Color.white, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 48f), new Vector2(390f, 64f), () =>
+            _dailyClaimButton = TacticalUiFactory.CreateButton("BtnClaimDaily", overlay.transform, "CLAIM TODAY'S REWARD", 23f, new Color(0.22f, 0.72f, 0.30f), Color.white, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(-110f, 48f), new Vector2(360f, 64f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 string msg = PlayerProfile.ClaimDailyReward();
                 ShowToast(msg);
                 RefreshLobbyUi();
+                _dailyRewardModal.SetActive(false);
+            });
+
+            TacticalUiFactory.CreateButton("BtnCloseDailyBottom", overlay.transform, "CLOSE", 23f, new Color(0.72f, 0.22f, 0.20f), Color.white, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(180f, 48f), new Vector2(180f, 64f), () =>
+            {
+                SoundPlayer.PlayUiClick();
+                _dailyRewardModal.SetActive(false);
             });
 
             _dailyStatusText = TacticalUiFactory.CreateText("DailyStatus", overlay.transform, "", 20f, new Color(0.85f, 0.90f, 0.95f), TextAnchor.MiddleCenter, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 14f), new Vector2(520f, 28f), false);
 
-            // Top-right X close button anchored cleanly at top-right corner of the Daily Reward grid board
-            TacticalUiFactory.CreateButton("BtnCloseDaily", overlay.transform, "✕", 30f, new Color(0.12f, 0.13f, 0.16f, 0.94f), Color.white, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(538f, 346f), new Vector2(52f, 52f), () =>
+            // Top-right X close button (ASCII "X" so WebGL LegacyRuntime.ttf always renders it)
+            TacticalUiFactory.CreateButton("BtnCloseDaily", board, "X", 28f, new Color(0.75f, 0.20f, 0.18f, 0.98f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(0.5f, 0.5f), new Vector2(-12f, 20f), new Vector2(52f, 52f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 _dailyRewardModal.SetActive(false);
@@ -404,7 +445,7 @@ namespace CombatStrike.UI
             var win = TacticalUiFactory.CreatePanel("ArsenalWindow", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1180f, 660f), new Color(0.10f, 0.12f, 0.15f, 0.97f));
             TacticalUiFactory.CreateText("Title", win.transform, "TACTICAL ARSENAL & LOADOUT", 32f, new Color(0.96f, 0.78f, 0.18f), TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(32f, -22f), new Vector2(-140f, 44f));
 
-            TacticalUiFactory.CreateButton("BtnCloseArsenal", win.transform, "✕", 30f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -18f), new Vector2(54f, 54f), () =>
+            TacticalUiFactory.CreateButton("BtnCloseArsenal", win.transform, "X", 28f, new Color(0.75f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-20f, -18f), new Vector2(54f, 54f), () =>
             {
                 SoundPlayer.PlayUiClick();
                 _arsenalModal.SetActive(false);
@@ -455,7 +496,7 @@ namespace CombatStrike.UI
                 var st = TacticalUiFactory.CreateText("Stats", card.transform, stats, 17f, new Color(0.86f, 0.89f, 0.93f), TextAnchor.MiddleLeft, new Vector2(0f, 0f), new Vector2(1f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 108f), new Vector2(-32f, 130f), false);
                 st.horizontalOverflow = HorizontalWrapMode.Wrap;
 
-                string btnTxt = equipped ? "EQUIPPED ✓" : (unlocked ? "EQUIP" : $"BUY  ${cfg.unlockPrice}");
+                string btnTxt = equipped ? "EQUIPPED" : (unlocked ? "EQUIP" : $"BUY  ${cfg.unlockPrice}");
                 Color btnCol = equipped ? new Color(0.22f, 0.55f, 0.30f) : (unlocked ? new Color(0.22f, 0.54f, 0.84f) : new Color(0.92f, 0.68f, 0.12f));
 
                 TacticalUiFactory.CreateButton("ActionBtn", card.transform, btnTxt, 21f, btnCol, Color.white, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 26f), new Vector2(210f, 54f), () =>
@@ -482,7 +523,7 @@ namespace CombatStrike.UI
 
             var win = TacticalUiFactory.CreatePanel("JoinBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(840f, 590f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
             TacticalUiFactory.CreateText("Hdr", win.transform, "JOIN LAN 1v1 OR OFFLINE BOT ROOM", 28f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(28f, -20f), new Vector2(-120f, 40f));
-            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
+            TacticalUiFactory.CreateButton("Close", win.transform, "X", 28f, new Color(0.75f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
             {
                 if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
                     LanSessionManager.Instance.Disconnect();
@@ -549,7 +590,7 @@ namespace CombatStrike.UI
 
             var win = TacticalUiFactory.CreatePanel("CreateBox", overlay.transform, new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(720f, 580f), new Color(0.11f, 0.13f, 0.17f, 0.97f));
             TacticalUiFactory.CreateText("Hdr", win.transform, "CREATE MATCH (LAN 1v1 OR OFFLINE 5v5)", 26f, Color.white, TextAnchor.MiddleLeft, new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(0f, 1f), new Vector2(26f, -20f), new Vector2(-110f, 40f));
-            TacticalUiFactory.CreateButton("Close", win.transform, "✕", 28f, new Color(0.65f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
+            TacticalUiFactory.CreateButton("Close", win.transform, "X", 28f, new Color(0.75f, 0.20f, 0.18f), Color.white, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -18f), new Vector2(48f, 48f), () =>
             {
                 if (LanSessionManager.HasInstance && LanSessionManager.Instance.SessionState != LanSessionState.InMatch)
                     LanSessionManager.Instance.Disconnect();
@@ -729,7 +770,7 @@ namespace CombatStrike.UI
                 {
                     if (m.claimed)
                     {
-                        _missionRewardLabels[i].text = "DONE ✓";
+                        _missionRewardLabels[i].text = "DONE";
                         _missionRewardLabels[i].color = new Color(0.55f, 0.85f, 0.60f);
                     }
                     else if (m.current >= m.target)

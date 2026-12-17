@@ -118,11 +118,28 @@ namespace CombatStrike.Networking
             {
                 _weaponSocket = existingRifle.parent;
                 _currentWeaponGo = existingRifle.gameObject;
+                SetLayerRecursive(_currentWeaponGo, 0);
                 _muzzlePoint = FindChildRecursive(existingRifle, "MuzzlePoint");
             }
             else
             {
-                _weaponSocket = FindChildRecursive(transform, "RightHandWeaponSocket");
+                _weaponSocket = FindChildRecursive(transform, "WeaponSocket");
+                if (_weaponSocket == null)
+                    _weaponSocket = FindChildRecursive(transform, "RightHandWeaponSocket");
+                if (_weaponSocket != null)
+                {
+                    string defaultId = peerTeam == Team.Red ? "AKM" : "MCX";
+                    if (_weaponsById.ContainsKey(defaultId))
+                        SwitchWeaponVisual(defaultId);
+                    else if (_weaponsById.Count > 0)
+                    {
+                        foreach (var kv in _weaponsById)
+                        {
+                            SwitchWeaponVisual(kv.Key);
+                            break;
+                        }
+                    }
+                }
             }
 
             _targetPos = transform.position;
@@ -230,7 +247,16 @@ namespace CombatStrike.Networking
             Transform arms = _currentWeaponGo.transform.Find("TacticalForearms");
             if (arms != null) Destroy(arms.gameObject);
 
+            SetLayerRecursive(_currentWeaponGo, 0);
             _muzzlePoint = FindChildRecursive(_currentWeaponGo.transform, "MuzzlePoint");
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            Transform t = go.transform;
+            for (int i = 0; i < t.childCount; i++)
+                SetLayerRecursive(t.GetChild(i).gameObject, layer);
         }
 
         private void Update()

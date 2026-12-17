@@ -3,6 +3,7 @@ using UnityEngine;
 
 namespace CombatStrike.Player
 {
+    [DefaultExecutionOrder(-20)]
     public class PlayerLook : MonoBehaviour
     {
         public Transform cameraPivot;
@@ -50,6 +51,7 @@ namespace CombatStrike.Player
             if (_health != null && _health.IsDead) return;
             if (cameraPivot == null) return;
 
+            float dt = Time.deltaTime;
             float sens = PlayerProfile.Data.mouseSensitivity;
             if (_isAds) sens *= 0.62f;
 
@@ -57,18 +59,24 @@ namespace CombatStrike.Player
             _pitch = Mathf.Clamp(_pitch - look.y, -maxPitch, maxPitch);
             transform.Rotate(Vector3.up * look.x);
 
-            _recoilOffset = Vector2.Lerp(_recoilOffset, Vector2.zero, 9.5f * Time.deltaTime);
-            _shakeOffset = Vector3.Lerp(_shakeOffset, Vector3.zero, 14f * Time.deltaTime);
+            float recoilT = 1f - Mathf.Exp(-9.5f * dt);
+            float shakeT = 1f - Mathf.Exp(-14f * dt);
+            _recoilOffset = Vector2.Lerp(_recoilOffset, Vector2.zero, recoilT);
+            _shakeOffset = Vector3.Lerp(_shakeOffset, Vector3.zero, shakeT);
 
             float finalPitch = Mathf.Clamp(_pitch - _recoilOffset.y + _shakeOffset.x, -89f, 89f);
             cameraPivot.localRotation = Quaternion.Euler(finalPitch, _recoilOffset.x, _shakeOffset.z);
 
             if (worldCamera != null)
             {
+                float sprintFactor = (_motor != null && _motor.IsSprinting)
+                    ? Mathf.Clamp01(_motor.PlanarSpeed / Mathf.Max(0.1f, _motor.sprintSpeed))
+                    : 0f;
                 float desiredFov = _isAds
                     ? _targetAdsFov
-                    : baseFov + (_motor != null && _motor.IsSprinting ? sprintFovBonus : 0f);
-                worldCamera.fieldOfView = Mathf.Lerp(worldCamera.fieldOfView, desiredFov, 12f * Time.deltaTime);
+                    : baseFov + sprintFovBonus * sprintFactor;
+                float fovT = 1f - Mathf.Exp(-12f * dt);
+                worldCamera.fieldOfView = Mathf.Lerp(worldCamera.fieldOfView, desiredFov, fovT);
             }
         }
 

@@ -157,3 +157,4 @@ MonoBehaviour:
   blastRadius: 7.5
   maxDamage: 115
   explosionVfxPrefab: {fileID: 2953741600042826545, guid: a991fa4e1a2fd745ea54120ee1b32588, type: 3}
+  remoteVisualOnly: 0

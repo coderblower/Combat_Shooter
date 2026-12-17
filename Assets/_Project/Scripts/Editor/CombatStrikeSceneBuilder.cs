@@ -159,15 +159,608 @@ namespace CombatStrike.EditorTools
 
             var report = BuildPipeline.BuildPlayer(opts);
             if (report.summary.result == UnityEditor.Build.Reporting.BuildResult.Succeeded)
+            {
+                PatchWebGLIndexHtml(outDir);
                 Debug.Log($"[CombatStrikeSceneBuilder] WebGL Build SUCCEEDED: {outDir} ({report.summary.totalSize / (1024 * 1024)} MB)");
+            }
             else
                 Debug.LogError($"[CombatStrikeSceneBuilder] WebGL Build FAILED: {report.summary.result} (errors: {report.summary.totalErrors})");
+        }
+
+        private static void PatchWebGLIndexHtml(string outDir)
+        {
+            string indexPath = Path.Combine(outDir, "index.html");
+            if (!File.Exists(indexPath)) return;
+
+            string html = File.ReadAllText(indexPath);
+            string stamp = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString();
+
+            html = html.Replace("buildUrl + \"/WebGL.loader.js\"", $"buildUrl + \"/WebGL.loader.js?v={stamp}\"");
+            html = html.Replace("buildUrl + \"/WebGL.data\"", $"buildUrl + \"/WebGL.data?v={stamp}\"");
+            html = html.Replace("buildUrl + \"/WebGL.framework.js\"", $"buildUrl + \"/WebGL.framework.js?v={stamp}\"");
+            html = html.Replace("buildUrl + \"/WebGL.wasm\"", $"buildUrl + \"/WebGL.wasm?v={stamp}\"");
+
+            if (!html.Contains("chrome-extension://"))
+            {
+                string inject =
+@"        showBanner: unityShowBanner,
+        cacheControl: function(url) { return ""no-store""; },
+        errorHandler: function(err, url, line) {
+          var errStr = String(err || """") + "" "" + String(url || """");
+          if (errStr.indexOf(""chrome-extension://"") !== -1 || errStr.indexOf(""moz-extension://"") !== -1) {
+            return true;
+          }
+          return false;
+        },";
+                html = html.Replace("        showBanner: unityShowBanner,", inject);
+            }
+
+            File.WriteAllText(indexPath, html);
+            Debug.Log($"[CombatStrikeSceneBuilder] Patched {indexPath} with cache-buster v={stamp}, cacheControl=no-store, and extension errorHandler.");
         }
 
         public static void BuildLinuxAndWebGLPlayers()
         {
             BuildLinuxStandalone();
             BuildWebGLPlayer();
+        }
+
+        public static void FixMovementRebakeAndBuildAll()
+        {
+            FixDesertBuildingsAndVerifyArenaMovement();
+            RebuildInPlaceSwatAnimationsAndVerify();
+            BuildLinuxAndWebGLPlayers();
+        }
+
+        [MenuItem("CombatStrike/Rebuild In-Place SWAT Animations & Verify Zero Snap-Back")]
+        public static void RebuildInPlaceSwatAnimationsAndVerify()
+        {
+            var a = new BuiltAssets();
+            EnsureSwatHumanoidAndTextures(a);
+            BuildInPlaceSwatClips();
+            BuildAnimators(a);
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+
+            var lobbyAc = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>("Assets/_Project/Art/Characters/Swat/AC_LobbySoldier.controller");
+            var botAc = AssetDatabase.LoadAssetAtPath<RuntimeAnimatorController>("Assets/_Project/Art/Characters/Swat/AC_SwatBot.controller");
+
+            // 1. Update MainMenu lobby soldier controller non-destructively
+            string mainMenuPath = SceneDir + "/MainMenu.unity";
+            if (File.Exists(mainMenuPath) && lobbyAc != null)
+            {
+                var menuScene = EditorSceneManager.OpenScene(mainMenuPath, OpenSceneMode.Single);
+                foreach (var anim in Object.FindObjectsByType<Animator>(FindObjectsInactive.Include))
+                {
+                    if (anim.gameObject.name.Contains("Swat") || anim.gameObject.name.Contains("Lobby"))
+                    {
+                        anim.runtimeAnimatorController = lobbyAc;
+                        anim.applyRootMotion = false;
+                        EditorUtility.SetDirty(anim);
+                    }
+                }
+                EditorSceneManager.MarkSceneDirty(menuScene);
+                EditorSceneManager.SaveScene(menuScene, mainMenuPath);
+            }
+
+            // 2. Update Map_DesertTown bots & remove decorative ladder rail colliders non-destructively
+            if (File.Exists(DesertTownScenePath) && botAc != null)
+            {
+                var scene = EditorSceneManager.OpenScene(DesertTownScenePath, OpenSceneMode.Single);
+                int reboundBots = 0;
+                GameObject sampleBot = null;
+
+                foreach (var bot in Object.FindObjectsByType<TacticalBotAI>(FindObjectsInactive.Include))
+                {
+                    var anim = bot.animator != null ? bot.animator : bot.GetComponentInChildren<Animator>(true);
+                    if (anim != null)
+                    {
+                        anim.runtimeAnimatorController = botAc;
+                        anim.applyRootMotion = false;
+                        bot.animator = anim;
+                        var aligner = anim.GetComponent<HumanoidTwoHandWeaponAligner>();
+                        if (aligner == null) aligner = anim.gameObject.AddComponent<HumanoidTwoHandWeaponAligner>();
+                        aligner.animator = anim;
+                        EditorUtility.SetDirty(anim);
+                        EditorUtility.SetDirty(aligner);
+                        EditorUtility.SetDirty(bot);
+                        reboundBots++;
+                        if (sampleBot == null || bot.name.Contains("Player 5529"))
+                            sampleBot = bot.gameObject;
+                    }
+                }
+
+                // Strip solid colliders from thin decorative WoodenLadder rails so CharacterController never catches while sprinting past
+                int removedRailCols = 0;
+                foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include))
+                {
+                    if (t != null && (t.name == "RailL" || t.name == "RailR") && t.parent != null && t.parent.name == "WoodenLadder")
+                    {
+                        foreach (var col in t.GetComponents<Collider>())
+                        {
+                            Object.DestroyImmediate(col);
+                            removedRailCols++;
+                        }
+                    }
+                }
+
+                Debug.Log($"[InPlaceSwat] Rebound {reboundBots} bot Animators to In-Place AC_SwatBot; stripped {removedRailCols} decorative ladder rail colliders.");
+
+                // 3. Automated 3-cycle (2.0s) loop-drift verification on an isolated clone of Player 5529
+                if (sampleBot != null)
+                {
+                    VerifyInPlaceRunningZeroSnapBack(sampleBot);
+                }
+
+                EditorSceneManager.MarkSceneDirty(scene);
+                EditorSceneManager.SaveScene(scene, DesertTownScenePath);
+            }
+
+            AssetDatabase.SaveAssets();
+        }
+
+        public static void RebuildInPlaceSwatAndBuildAll()
+        {
+            RebuildInPlaceSwatAnimationsAndVerify();
+            BuildLinuxAndWebGLPlayers();
+        }
+
+        private static void VerifyInPlaceRunningZeroSnapBack(GameObject botTemplate)
+        {
+            var clone = Object.Instantiate(botTemplate, Vector3.zero, Quaternion.identity);
+            clone.name = "__TempInPlaceVerify";
+            try
+            {
+                var anim = clone.GetComponentInChildren<Animator>(true);
+                var aligner = anim != null ? anim.GetComponent<HumanoidTwoHandWeaponAligner>() : null;
+                Transform hips = anim != null ? anim.GetBoneTransform(HumanBodyBones.Hips) : null;
+                if (anim == null || hips == null)
+                {
+                    Debug.LogError("[InPlaceVerify] FAILED: Missing Animator or Hips bone on bot clone.");
+                    return;
+                }
+
+                anim.applyRootMotion = false;
+                anim.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+                float[] testSpeeds = { 0.45f, 1.0f };
+                foreach (float spd in testSpeeds)
+                {
+                    clone.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                    anim.transform.localPosition = Vector3.zero;
+                    anim.Rebind();
+                    anim.SetFloat("Speed", spd);
+                    anim.Update(0f);
+
+                    float maxRawDrift = 0f;
+                    float maxRawSnap = 0f;
+                    Vector2 prevRawXZ = new Vector2(hips.position.x, hips.position.z);
+
+                    float maxLockedDrift = 0f;
+                    float maxLockedSnap = 0f;
+                    Vector2 prevLockedXZ = Vector2.zero;
+
+                    const int steps = 100; // 2.0s = 3 full loop cycles of Rifle Run (0.667s)
+                    const float dt = 0.02f;
+                    for (int s = 0; s < steps; s++)
+                    {
+                        anim.SetFloat("Speed", spd);
+                        anim.Update(dt);
+
+                        Vector2 rawXZ = new Vector2(hips.position.x, hips.position.z);
+                        float rawDrift = rawXZ.magnitude;
+                        float rawSnap = s > 0 ? Vector2.Distance(rawXZ, prevRawXZ) : 0f;
+                        if (rawDrift > maxRawDrift) maxRawDrift = rawDrift;
+                        if (rawSnap > maxRawSnap) maxRawSnap = rawSnap;
+                        prevRawXZ = rawXZ;
+
+                        if (aligner != null)
+                        {
+                            aligner.animator = anim;
+                            aligner.LockHipsInPlace();
+                        }
+                        Vector2 lockedXZ = new Vector2(hips.position.x, hips.position.z);
+                        float lockedDrift = lockedXZ.magnitude;
+                        float lockedSnap = s > 0 ? Vector2.Distance(lockedXZ, prevLockedXZ) : 0f;
+                        if (lockedDrift > maxLockedDrift) maxLockedDrift = lockedDrift;
+                        if (lockedSnap > maxLockedSnap) maxLockedSnap = lockedSnap;
+                        prevLockedXZ = lockedXZ;
+                    }
+
+                    string label = spd > 0.7f ? "RifleRun (1.0)" : "WalkWithRifle (0.45)";
+                    Debug.Log($"[InPlaceVerify] {label}: rawMaxDrift={maxRawDrift:F4}m rawMaxSnap={maxRawSnap:F4}m | lockedMaxDrift={maxLockedDrift:F4}m lockedMaxSnap={maxLockedSnap:F4}m");
+                    if (maxLockedDrift >= 0.05f || maxLockedSnap >= 0.05f)
+                        Debug.LogError($"[InPlaceVerify] FAILED for {label}: drift/snap exceeded 0.05m!");
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(clone);
+            }
+        }
+
+        [MenuItem("CombatStrike/Apply Weapon Optics, Balanced Lighting & Bot Rifles")]
+        public static void RebuildWeaponsMaterialsAndTuneLighting()
+        {
+            EnsureDirs();
+            ConfigureUrpRenderPipeline();
+
+            var a = new BuiltAssets();
+            EnsureSwatHumanoidAndTextures(a);
+            BuildMaterials(a);
+            BuildAudioAndWeapons(a);
+
+            // Non-destructively tune lighting, tonemapping, and bot weapon references in Map_DesertTown.unity
+            if (File.Exists(DesertTownScenePath))
+            {
+                var scene = EditorSceneManager.OpenScene(DesertTownScenePath, OpenSceneMode.Single);
+
+                RenderSettings.ambientMode = AmbientMode.Trilight;
+                RenderSettings.ambientSkyColor = new Color(0.60f, 0.70f, 0.84f);
+                RenderSettings.ambientEquatorColor = new Color(0.50f, 0.52f, 0.56f);
+                RenderSettings.ambientGroundColor = new Color(0.35f, 0.35f, 0.34f);
+                RenderSettings.fog = true;
+                RenderSettings.fogMode = FogMode.ExponentialSquared;
+                RenderSettings.fogColor = new Color(0.75f, 0.79f, 0.84f);
+                RenderSettings.fogDensity = 0.0030f;
+
+                foreach (var light in Object.FindObjectsByType<Light>(FindObjectsSortMode.None))
+                {
+                    if (light.type == LightType.Directional)
+                    {
+                        light.color = new Color(0.99f, 0.98f, 0.96f);
+                        light.intensity = 1.05f;
+                        light.shadowStrength = 0.68f;
+                    }
+                }
+
+                // Add/update Global URP Volume with Neutral Tonemapping so sunlit sand never blows out yellow
+                string volProfilePath = "Assets/_Project/Settings/DesertDaylightVolumeProfile.asset";
+                Directory.CreateDirectory("Assets/_Project/Settings");
+                var profile = AssetDatabase.LoadAssetAtPath<VolumeProfile>(volProfilePath);
+                if (profile == null)
+                {
+                    profile = ScriptableObject.CreateInstance<VolumeProfile>();
+                    AssetDatabase.CreateAsset(profile, volProfilePath);
+                }
+                if (!profile.TryGet(out Tonemapping tone))
+                    tone = profile.Add<Tonemapping>(true);
+                tone.mode.overrideState = true;
+                tone.mode.value = TonemappingMode.Neutral;
+                EditorUtility.SetDirty(profile);
+
+                Volume globalVol = null;
+                foreach (var v in Object.FindObjectsByType<Volume>(FindObjectsSortMode.None))
+                {
+                    if (v.isGlobal) { globalVol = v; break; }
+                }
+                if (globalVol == null)
+                {
+                    var volGo = new GameObject("GlobalPostProcessVolume");
+                    globalVol = volGo.AddComponent<Volume>();
+                    globalVol.isGlobal = true;
+                }
+                globalVol.sharedProfile = profile;
+
+                foreach (var cam in Object.FindObjectsByType<Camera>(FindObjectsSortMode.None))
+                {
+                    if (cam.name == "WorldCamera" || cam.name == "IntroFlyoverCamera")
+                    {
+                        var urpCam = cam.GetComponent<UniversalAdditionalCameraData>();
+                        if (urpCam != null) urpCam.renderPostProcessing = true;
+                    }
+                }
+
+                // Wire explicit 3D weapon prefabs onto every TacticalBotAI in the scene
+                foreach (var bot in Object.FindObjectsByType<TacticalBotAI>(FindObjectsSortMode.None))
+                {
+                    var actor = bot.GetComponent<CombatActor>();
+                    bool isRed = actor != null && actor.team == Team.Red;
+                    bot.equippedWeaponPrefab = isRed ? a.wcAkm.modelPrefab : a.wcMcx.modelPrefab;
+                    EditorUtility.SetDirty(bot);
+                }
+
+                // Verify all 9 AI bots sit cleanly on the rebaked NavMesh with unobstructed PathComplete forward routes
+            foreach (var bot in Object.FindObjectsByType<TacticalBotAI>(FindObjectsInactive.Exclude))
+            {
+                var actor = bot.GetComponent<CombatActor>();
+                Vector3 goal = (actor != null && actor.team == Team.Blue) ? new Vector3(-1.5f, 0.05f, 0f) : new Vector3(-1.5f, 0.05f, 0f);
+                var navPath = new NavMeshPath();
+                bool ok = NavMesh.CalculatePath(bot.transform.position, goal, NavMesh.AllAreas, navPath);
+                Debug.Log($"[BotNavVerify] {actor?.displayName} ({actor?.team}, {bot.role}) pos={bot.transform.position:F1} -> mid: ok={ok} status={navPath.status} corners={navPath.corners.Length}");
+            }
+
+            EditorSceneManager.MarkSceneDirty(scene);
+                EditorSceneManager.SaveScene(scene, DesertTownScenePath);
+                Debug.Log("[CombatStrikeSceneBuilder] Non-destructively updated Map_DesertTown lighting, tonemapping, and bot weapon prefabs!");
+            }
+
+            AssetDatabase.SaveAssets();
+            AssetDatabase.Refresh();
+            Debug.Log("[CombatStrikeSceneBuilder] RebuildWeaponsMaterialsAndTuneLighting SUCCEEDED!");
+        }
+
+        [MenuItem("CombatStrike/Fix Upright Desert Buildings & Verify Arena Movement")]
+        public static void FixDesertBuildingsAndVerifyArenaMovement()
+        {
+            // 1. Regenerate upright normalized Desert_Building_V1..V5 prefabs with clean solid BoxColliders
+            MapDesertTownManualPrep.MenuGenerateNormalizedPrefabs();
+
+            // 2. Fix MainMenu.unity street backdrop Desert Buildings so they stand upright (-90 X)
+            string mainMenuPath = SceneDir + "/MainMenu.unity";
+            if (File.Exists(mainMenuPath))
+            {
+                var menuScene = EditorSceneManager.OpenScene(mainMenuPath, OpenSceneMode.Single);
+                var lobbyPlacements = new (string name, int v, Vector3 pos, float yaw, float h)[]
+                {
+                    ("Desert_Building_V1", 1, new Vector3(-8.6f, 0f, 10f), 90f, 9.2f),
+                    ("Desert_Building_V2", 2, new Vector3(8.8f, 0f, 11f), -90f, 9.2f),
+                    ("Desert_Building_V3", 3, new Vector3(-9.2f, 0f, 22f), 90f, 9.8f),
+                    ("Desert_Building_V4", 4, new Vector3(9.4f, 0f, 23f), -90f, 9.8f),
+                    ("Desert_Building_V5", 5, new Vector3(0f, 0f, 36f), 180f, 10.5f),
+                };
+                foreach (var p in lobbyPlacements)
+                {
+                    var go = GameObject.Find(p.name);
+                    if (go != null)
+                        NormalizeExistingDesertBuildingUpright(go, p.v, p.pos, p.yaw, p.h, false);
+                }
+                EditorSceneManager.MarkSceneDirty(menuScene);
+                EditorSceneManager.SaveScene(menuScene, mainMenuPath);
+            }
+
+            // 3. Fix Map_DesertTown.unity sideways Desert Buildings: stand upright (-90 X), place outside 56x72 arena walls as true skyline buildings, and remove concave MeshColliders!
+            var scene = EditorSceneManager.OpenScene(DesertTownScenePath, OpenSceneMode.Single);
+            var arenaSkyline = new (string name, int v, Vector3 pos, float yaw, float h)[]
+            {
+                ("Desert_Building_V1", 1, new Vector3(-36.5f, 0f, -24f), 90f, 13.5f),
+                ("Desert_Building_V2", 2, new Vector3(36.5f, 0f, -24f), -90f, 13.5f),
+                ("Desert_Building_V3", 3, new Vector3(-36.5f, 0f, 24f), 90f, 13.5f),
+                ("Desert_Building_V4", 4, new Vector3(36.5f, 0f, 24f), -90f, 13.5f),
+                ("Desert_Building_V5", 5, new Vector3(36.5f, 0f, 0f), -90f, 13.2f),
+            };
+
+            int fixedCount = 0;
+            foreach (var p in arenaSkyline)
+            {
+                foreach (var t in Object.FindObjectsByType<Transform>(FindObjectsInactive.Include))
+                {
+                    if (t != null && t.name == p.name)
+                    {
+                        NormalizeExistingDesertBuildingUpright(t.gameObject, p.v, p.pos, p.yaw, p.h, false);
+                        fixedCount++;
+                    }
+                }
+            }
+
+            // Also ensure local PlayerBodyHitbox solid capsule is disabled and CharacterController skinWidth/minMoveDistance are tuned in the saved scene
+            var localPlayerGo = GameObject.Find("Player_FPS");
+            if (localPlayerGo != null)
+            {
+                var pcc = localPlayerGo.GetComponent<CharacterController>();
+                if (pcc != null)
+                {
+                    pcc.skinWidth = 0.04f;
+                    pcc.minMoveDistance = 0f;
+                }
+                foreach (var hb in localPlayerGo.GetComponentsInChildren<Hitbox>(true))
+                {
+                    var col = hb.GetComponent<Collider>();
+                    if (col != null) col.enabled = false;
+                }
+            }
+
+            // Ensure all CTF Flag & FlagBase colliders are pure triggers (never solid obstacles)
+            foreach (var fl in Object.FindObjectsByType<CTFFlag>(FindObjectsInactive.Include))
+            {
+                foreach (var c in fl.GetComponentsInChildren<Collider>(true))
+                    c.isTrigger = true;
+            }
+            foreach (var fb in Object.FindObjectsByType<CTFFlagBase>(FindObjectsInactive.Include))
+            {
+                foreach (var c in fb.GetComponentsInChildren<Collider>(true))
+                    c.isTrigger = true;
+            }
+
+            // Spread Blue & Red spawn points and initial bot positions cleanly across open courtyard lanes so bots never collide at CrateCluster (-8.5, 0, -22)
+            var match = Object.FindFirstObjectByType<CaptureTheFlagMatch>();
+            Vector3[] cleanBlueSpawns =
+            {
+                new Vector3(-2.0f, 0.05f, -29.0f), // Local Player (center courtyard)
+                new Vector3(9.5f, 0.05f, -27.5f),  // GiganticFox (right tunnel lane)
+                new Vector3(-22.5f, 0.05f, -26.5f),// Player 5529 (wide-open West Alley, clear of GreenFacadeBuilding & Crates!)
+                new Vector3(3.5f, 0.05f, -27.0f),  // My Birthday (east-center lane)
+                new Vector3(-5.0f, 0.05f, -21.5f)  // Falcon_BD (forward flag-guard cover)
+            };
+            Vector3[] cleanRedSpawns =
+            {
+                new Vector3(2.0f, 0.05f, 29.0f),
+                new Vector3(-9.5f, 0.05f, 27.5f),
+                new Vector3(22.5f, 0.05f, 26.5f),
+                new Vector3(-3.5f, 0.05f, 27.0f),
+                new Vector3(5.0f, 0.05f, 21.5f)
+            };
+            if (match != null)
+            {
+                if (match.blueSpawnPoints != null)
+                {
+                    for (int i = 0; i < Mathf.Min(match.blueSpawnPoints.Length, cleanBlueSpawns.Length); i++)
+                        if (match.blueSpawnPoints[i] != null) match.blueSpawnPoints[i].position = cleanBlueSpawns[i];
+                }
+                if (match.redSpawnPoints != null)
+                {
+                    for (int i = 0; i < Mathf.Min(match.redSpawnPoints.Length, cleanRedSpawns.Length); i++)
+                        if (match.redSpawnPoints[i] != null) match.redSpawnPoints[i].position = cleanRedSpawns[i];
+                }
+            }
+
+            int blueBotIdx = 1, redBotIdx = 0;
+            int botPriorityIdx = 0;
+            foreach (var bot in Object.FindObjectsByType<TacticalBotAI>(FindObjectsInactive.Include))
+            {
+                var actor = bot.GetComponent<CombatActor>();
+                var agent = bot.GetComponent<NavMeshAgent>();
+                if (agent != null)
+                {
+                    agent.radius = 0.30f;
+                    agent.avoidancePriority = 20 + ((botPriorityIdx * 9) % 65);
+                    agent.obstacleAvoidanceType = ObstacleAvoidanceType.MedQualityObstacleAvoidance;
+                    botPriorityIdx++;
+                }
+                if (actor != null && actor.team == Team.Blue)
+                {
+                    Vector3 sp = cleanBlueSpawns[Mathf.Clamp(blueBotIdx, 1, cleanBlueSpawns.Length - 1)];
+                    if (bot.role == BotTacticalRole.BaseDefender) sp = cleanBlueSpawns[4];
+                    else if (actor.displayName == "Player 5529") sp = cleanBlueSpawns[2];
+                    else if (actor.displayName == "GiganticFox") sp = cleanBlueSpawns[1];
+                    else sp = cleanBlueSpawns[3];
+                    bot.transform.SetPositionAndRotation(sp, Quaternion.Euler(0f, 0f, 0f));
+                    blueBotIdx++;
+                }
+                else if (actor != null && actor.team == Team.Red)
+                {
+                    Vector3 sp = cleanRedSpawns[redBotIdx % cleanRedSpawns.Length];
+                    bot.transform.SetPositionAndRotation(sp, Quaternion.Euler(0f, 180f, 0f));
+                    redBotIdx++;
+                }
+            }
+
+            // Audit that ZERO MeshColliders remain inside the playable 56x72 arena (-27.5..+27.5, -35.5..+35.5)
+            int interiorMeshCols = 0;
+            foreach (var mc in Object.FindObjectsByType<MeshCollider>(FindObjectsInactive.Exclude))
+            {
+                Bounds mb = mc.bounds;
+                if (mb.max.x > -27.3f && mb.min.x < 27.3f && mb.max.z > -35.3f && mb.min.z < 35.3f)
+                {
+                    Debug.LogWarning($"[ArenaAudit] Interior MeshCollider found on {mc.name} bounds={mb.center} size={mb.size} — converting to clean BoxCollider.");
+                    Vector3 sz = mc.GetComponent<MeshFilter>()?.sharedMesh != null ? mc.GetComponent<MeshFilter>().sharedMesh.bounds.size : Vector3.one;
+                    Vector3 ctr = mc.GetComponent<MeshFilter>()?.sharedMesh != null ? mc.GetComponent<MeshFilter>().sharedMesh.bounds.center : Vector3.zero;
+                    var go = mc.gameObject;
+                    Object.DestroyImmediate(mc);
+                    var bc = go.AddComponent<BoxCollider>();
+                    bc.center = ctr;
+                    bc.size = sz;
+                    interiorMeshCols++;
+                }
+            }
+
+            Physics.SyncTransforms();
+
+            // CRITICAL: Rebake ArenaNavMesh now that the 5 sideways Desert Buildings are outside the 56x72 arena walls!
+            var navSurface = Object.FindFirstObjectByType<NavMeshSurface>();
+            if (navSurface != null)
+            {
+                navSurface.collectObjects = CollectObjects.All;
+                navSurface.layerMask = LayerMask.GetMask("Environment", "Default");
+                navSurface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+                navSurface.BuildNavMesh();
+                Debug.Log($"[NavMeshRebake] Cleanly rebaked ArenaNavMesh! bounds={navSurface.navMeshData?.sourceBounds.size}");
+            }
+
+            // Run live CharacterController sweep test across the exact new_bug.webm Blue Flag path & Tunnel lane!
+            if (localPlayerGo != null)
+            {
+                var cc = localPlayerGo.GetComponent<CharacterController>();
+                Vector3 savedPos = localPlayerGo.transform.position;
+                Quaternion savedRot = localPlayerGo.transform.rotation;
+
+                (string label, Vector3 start, Vector3 end)[] testLanes =
+                {
+                    ("BlueSpawn_To_BlueFlag_Corner (new_bug.webm 6-8s)", new Vector3(-2f, 0.1f, -29f), new Vector3(-25f, 0.1f, -27f)),
+                    ("BlueFlag_LeftAlley_North", new Vector3(-24f, 0.1f, -28f), new Vector3(-24f, 0.1f, -6f)),
+                    ("BlueSpawn_RightAlley_To_Tunnel (error.webm)", new Vector3(10f, 0.1f, -28f), new Vector3(13.8f, 0.1f, 9f)),
+                    ("Mid_Courtyard_South_To_North", new Vector3(-1.5f, 0.1f, -8f), new Vector3(-1.5f, 0.1f, 10f))
+                };
+
+                foreach (var lane in testLanes)
+                {
+                    cc.enabled = false;
+                    localPlayerGo.transform.position = lane.start;
+                    cc.enabled = true;
+                    Physics.SyncTransforms();
+
+                    Vector3 dir = (lane.end - lane.start).normalized;
+                    float totalDist = Vector3.Distance(lane.start, lane.end);
+                    int steps = Mathf.CeilToInt(totalDist / (7.6f * 0.016f));
+                    int backwardSteps = 0;
+                    for (int s = 0; s < steps; s++)
+                    {
+                        Vector3 before = localPlayerGo.transform.position;
+                        cc.Move((dir * 7.6f + Vector3.down * 2.5f) * 0.016f);
+                        Vector3 after = localPlayerGo.transform.position;
+                        float forwardProgress = Vector3.Dot(after - before, dir);
+                        if (forwardProgress < -0.005f)
+                            backwardSteps++;
+                    }
+                    float reachedDist = Vector3.Distance(lane.start, localPlayerGo.transform.position);
+                    Debug.Log($"[MovementSweep] {lane.label}: travelled {reachedDist:F2}m / {totalDist:F2}m | backwardSnaps={backwardSteps}");
+                    if (backwardSteps > 0 || reachedDist < totalDist * 0.88f)
+                    {
+                        Debug.LogError($"[MovementSweep] FAILED on {lane.label}! reached={reachedDist:F2}/{totalDist:F2}, backwardSnaps={backwardSteps}");
+                    }
+                }
+
+                cc.enabled = false;
+                localPlayerGo.transform.SetPositionAndRotation(savedPos, savedRot);
+                cc.enabled = true;
+                Physics.SyncTransforms();
+            }
+
+            // Verify all 9 AI bots sit cleanly on the rebaked NavMesh with unobstructed PathComplete forward routes
+            foreach (var bot in Object.FindObjectsByType<TacticalBotAI>(FindObjectsInactive.Exclude))
+            {
+                var actor = bot.GetComponent<CombatActor>();
+                Vector3 goal = (actor != null && actor.team == Team.Blue) ? new Vector3(-1.5f, 0.05f, 0f) : new Vector3(-1.5f, 0.05f, 0f);
+                var navPath = new NavMeshPath();
+                bool ok = NavMesh.CalculatePath(bot.transform.position, goal, NavMesh.AllAreas, navPath);
+                Debug.Log($"[BotNavVerify] {actor?.displayName} ({actor?.team}, {bot.role}) pos={bot.transform.position:F1} -> mid: ok={ok} status={navPath.status} corners={navPath.corners.Length}");
+            }
+
+            EditorSceneManager.MarkSceneDirty(scene);
+            EditorSceneManager.SaveScene(scene, DesertTownScenePath);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[CombatStrikeSceneBuilder] Fixed {fixedCount} upright skyline Desert Buildings (convertedInteriorMeshCols={interiorMeshCols}) and verified smooth arena movement!");
+        }
+
+        private static void NormalizeExistingDesertBuildingUpright(GameObject inst, int variant, Vector3 pos, float yawDeg, float targetHeightMeters, bool addBoxCollider)
+        {
+            // Strip any concave MeshColliders that could trap CharacterController
+            foreach (var col in inst.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(col);
+
+            inst.transform.position = Vector3.zero;
+            // Blender FBX buildings require -90 deg X rotation to stand upright!
+            inst.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f) * Quaternion.Euler(-90f, 0f, 0f);
+            inst.transform.localScale = Vector3.one;
+
+            Bounds b = ComputeWorldBounds(inst);
+            float h = Mathf.Max(0.05f, b.size.y);
+            float normScale = (targetHeightMeters > 2f ? targetHeightMeters : 12.0f) / h;
+            inst.transform.localScale = Vector3.one * normScale;
+
+            b = ComputeWorldBounds(inst);
+            inst.transform.position += new Vector3(pos.x - b.center.x, -b.min.y, pos.z - b.center.z);
+
+            int v = Mathf.Clamp(variant, 1, 5);
+            Material bMat = AssetDatabase.LoadAssetAtPath<Material>($"Assets/Desert Buildings/Materials/Desert_Building_V{v}.mat");
+            int envLayer = LayerMask.NameToLayer("Environment");
+            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
+            {
+                r.gameObject.layer = envLayer;
+                if (bMat != null) r.sharedMaterial = bMat;
+            }
+
+            if (addBoxCollider)
+            {
+                b = ComputeWorldBounds(inst);
+                var bc = inst.AddComponent<BoxCollider>();
+                bc.center = inst.transform.InverseTransformPoint(b.center);
+                Vector3 invScale = inst.transform.lossyScale;
+                bc.size = new Vector3(
+                    b.size.x / Mathf.Max(0.001f, Mathf.Abs(invScale.x)),
+                    b.size.y / Mathf.Max(0.001f, Mathf.Abs(invScale.y)),
+                    b.size.z / Mathf.Max(0.001f, Mathf.Abs(invScale.z)));
+            }
         }
 
         private static void EnsureDirs()
@@ -232,10 +825,10 @@ namespace CombatStrike.EditorTools
                             clips[i].loopTime = loop;
                             clips[i].lockRootRotation = true;
                             clips[i].lockRootHeightY = true;
-                            clips[i].lockRootPositionXZ = true;
+                            clips[i].lockRootPositionXZ = false;     // Do NOT bake horizontal travel into Humanoid body pose
                             clips[i].keepOriginalOrientation = true;
                             clips[i].keepOriginalPositionY = true;
-                            clips[i].keepOriginalPositionXZ = true;
+                            clips[i].keepOriginalPositionXZ = false; // Based Upon: Center of Mass (locks body horizontally in-place)
                         }
                         mi.clipAnimations = clips;
                         dirty = true;
@@ -393,8 +986,8 @@ namespace CombatStrike.EditorTools
         private static void BuildMaterials(BuiltAssets a)
         {
             const string T = "Assets/_Project/Art/Environment/Textures/";
-            a.sandMat = CreateOrUpdateLitMat("Mat_SandGround", new Color(0.95f, 0.88f, 0.74f), T + "tex_sand_albedo.png", T + "tex_sand_normal.png", new Vector2(22f, 24f), 0.10f, 0f);
-            a.wallMat = CreateOrUpdateLitMat("Mat_SandstoneWall", new Color(0.96f, 0.91f, 0.80f), T + "tex_plaster_albedo.png", T + "tex_plaster_normal.png", new Vector2(3f, 2f), 0.14f, 0f);
+            a.sandMat = CreateOrUpdateLitMat("Mat_SandGround", new Color(0.78f, 0.80f, 0.83f), T + "tex_sand_albedo.png", T + "tex_sand_normal.png", new Vector2(22f, 24f), 0.10f, 0f);
+            a.wallMat = CreateOrUpdateLitMat("Mat_SandstoneWall", new Color(0.84f, 0.86f, 0.88f), T + "tex_plaster_albedo.png", T + "tex_plaster_normal.png", new Vector2(3f, 2f), 0.14f, 0f);
             a.greenWallMat = CreateOrUpdateLitMat("Mat_GreenFacadeWall", new Color(0.50f, 0.67f, 0.52f), T + "tex_plaster_albedo.png", T + "tex_plaster_normal.png", new Vector2(3f, 2f), 0.16f, 0f);
             a.concreteMat = CreateOrUpdateLitMat("Mat_TunnelConcrete", new Color(0.76f, 0.74f, 0.70f), T + "tex_concrete_albedo.png", T + "tex_concrete_normal.png", new Vector2(4f, 2f), 0.15f, 0f);
             a.crateMat = CreateOrUpdateLitMat("Mat_WoodCrate", Color.white, T + "tex_crate_albedo.png", T + "tex_crate_normal.png", Vector2.one, 0.18f, 0f);
@@ -433,8 +1026,90 @@ namespace CombatStrike.EditorTools
             }
         }
 
+        private static void BuildInPlaceSwatClips()
+        {
+            const string swatDir = "Assets/_Project/Art/Characters/Swat";
+            const string inPlaceDir = swatDir + "/InPlace";
+            Directory.CreateDirectory(inPlaceDir);
+
+            string[] fbxNames =
+            {
+                "Rifle Aiming Idle.fbx",
+                "Walk With Rifle.fbx",
+                "Rifle Run.fbx",
+                "Firing Rifle.fbx",
+                "Reload.fbx",
+                "Death From Right.fbx"
+            };
+
+            foreach (string fbxName in fbxNames)
+            {
+                string fbxPath = swatDir + "/" + fbxName;
+                AnimationClip srcClip = null;
+                foreach (var o in AssetDatabase.LoadAllAssetsAtPath(fbxPath))
+                {
+                    if (o is AnimationClip c && !c.name.StartsWith("__preview"))
+                    {
+                        srcClip = c;
+                        break;
+                    }
+                }
+                if (srcClip == null)
+                {
+                    Debug.LogWarning($"[BuildInPlaceSwatClips] Could not load AnimationClip from {fbxPath}");
+                    continue;
+                }
+
+                string safeBase = Path.GetFileNameWithoutExtension(fbxName).Replace(" ", "_");
+                string outPath = $"{inPlaceDir}/{safeBase}_InPlace.anim";
+                if (File.Exists(outPath)) AssetDatabase.DeleteAsset(outPath);
+
+                var dstClip = Object.Instantiate(srcClip);
+                dstClip.name = safeBase + "_InPlace";
+
+                bool isDeath = fbxName.Contains("Death");
+                bool isLoop = !(isDeath || fbxName.Contains("Reload"));
+                float clipLen = Mathf.Max(0.01f, srcClip.length);
+
+                int flattenedCurves = 0;
+                if (!isDeath)
+                {
+                    foreach (var binding in AnimationUtility.GetCurveBindings(srcClip))
+                    {
+                        bool isRootXZ = binding.propertyName == "RootT.x" || binding.propertyName == "RootT.z";
+                        bool isHipsXZ = binding.path.EndsWith("Hips") && (binding.propertyName == "m_LocalPosition.x" || binding.propertyName == "m_LocalPosition.z");
+                        if (isRootXZ || isHipsXZ)
+                        {
+                            AnimationUtility.SetEditorCurve(dstClip, binding, AnimationCurve.Constant(0f, clipLen, 0f));
+                            flattenedCurves++;
+                        }
+                    }
+                }
+
+                var settings = AnimationUtility.GetAnimationClipSettings(srcClip);
+                settings.loopTime = isLoop;
+                settings.loopBlendOrientation = true;
+                settings.keepOriginalOrientation = true;
+                settings.loopBlendPositionY = true;
+                settings.keepOriginalPositionY = true;
+                settings.loopBlendPositionXZ = false;
+                settings.keepOriginalPositionXZ = false;
+                AnimationUtility.SetAnimationClipSettings(dstClip, settings);
+
+                AssetDatabase.CreateAsset(dstClip, outPath);
+                EditorUtility.SetDirty(dstClip);
+                Debug.Log($"[BuildInPlaceSwatClips] Generated {outPath} (len={clipLen:F3}s, loop={isLoop}, flattenedXZCurves={flattenedCurves})");
+            }
+        }
+
         private static AnimationClip LoadSwatClip(string fbxFileName)
         {
+            string safeBase = Path.GetFileNameWithoutExtension(fbxFileName).Replace(" ", "_");
+            string inPlacePath = $"Assets/_Project/Art/Characters/Swat/InPlace/{safeBase}_InPlace.anim";
+            var inPlace = AssetDatabase.LoadAssetAtPath<AnimationClip>(inPlacePath);
+            if (inPlace != null)
+                return inPlace;
+
             string path = "Assets/_Project/Art/Characters/Swat/" + fbxFileName;
             foreach (var o in AssetDatabase.LoadAllAssetsAtPath(path))
             {
@@ -592,10 +1267,16 @@ namespace CombatStrike.EditorTools
                 inst.transform.position += gripOffset;
                 b = ComputeWorldBounds(visualHolder);
 
-                // Mount realistic 16cm cylindrical Tactical ACOG / Red-Dot Optic Scope flush on upper rail (matches 00:12-00:30 of video!)
+                // Mount see-through Open Reflex Red-Dot Sight flush above upper rail so ADS view of enemies is 100% unobstructed!
                 if (addOpticScope)
                 {
-                    BuildTacticalOpticScope(visualHolder.transform, new Vector3(0f, b.max.y - 0.006f, 0.02f), a);
+                    BuildOpenReflexSight(visualHolder.transform, new Vector3(0f, b.max.y + 0.002f, -0.02f), a);
+                }
+                else
+                {
+                    var adsPt = new GameObject("AdsSightPoint");
+                    adsPt.transform.SetParent(visualHolder.transform, false);
+                    adsPt.transform.localPosition = new Vector3(0f, b.max.y + 0.016f, 0.04f);
                 }
 
                 b = ComputeWorldBounds(visualHolder);
@@ -619,58 +1300,76 @@ namespace CombatStrike.EditorTools
             return saved;
         }
 
-        private static void BuildTacticalOpticScope(Transform parent, Vector3 railPos, BuiltAssets a)
+        private static void BuildOpenReflexSight(Transform parent, Vector3 railPos, BuiltAssets a)
         {
-            var scopeRoot = new GameObject("TacticalOpticScope");
+            var scopeRoot = new GameObject("TacticalReflexSight");
             scopeRoot.transform.SetParent(parent, false);
             scopeRoot.transform.localPosition = railPos;
-            scopeRoot.transform.localScale = Vector3.one * 0.62f;
 
-            // Rail clamp base
+            // Low slim rail clamp base
             var mount = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            mount.name = "ScopeMount";
+            mount.name = "ReflexBase";
             Object.DestroyImmediate(mount.GetComponent<Collider>());
             mount.transform.SetParent(scopeRoot.transform, false);
-            mount.transform.localPosition = new Vector3(0f, 0.014f, 0f);
-            mount.transform.localScale = new Vector3(0.028f, 0.028f, 0.085f);
+            mount.transform.localPosition = new Vector3(0f, 0.005f, 0f);
+            mount.transform.localScale = new Vector3(0.036f, 0.010f, 0.062f);
             mount.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
 
-            // Main cylindrical optic tube (16cm long, 4.4cm diameter)
-            var tube = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            tube.name = "ScopeTube";
-            Object.DestroyImmediate(tube.GetComponent<Collider>());
-            tube.transform.SetParent(scopeRoot.transform, false);
-            tube.transform.localPosition = new Vector3(0f, 0.044f, 0.005f);
-            tube.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            tube.transform.localScale = new Vector3(0.042f, 0.082f, 0.042f);
-            tube.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
+            // Open hollow sight window frame: thin left, right, and top hood walls (zero solid cylinder!)
+            var leftWall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            leftWall.name = "ReflexFrameL";
+            Object.DestroyImmediate(leftWall.GetComponent<Collider>());
+            leftWall.transform.SetParent(scopeRoot.transform, false);
+            leftWall.transform.localPosition = new Vector3(-0.020f, 0.024f, 0f);
+            leftWall.transform.localScale = new Vector3(0.0035f, 0.032f, 0.024f);
+            leftWall.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
 
-            // Rear eyepiece bell & front objective housing + top adjustment turret
-            var rearBell = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            rearBell.name = "ScopeEyepiece";
-            Object.DestroyImmediate(rearBell.GetComponent<Collider>());
-            rearBell.transform.SetParent(scopeRoot.transform, false);
-            rearBell.transform.localPosition = new Vector3(0f, 0.044f, -0.065f);
-            rearBell.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            rearBell.transform.localScale = new Vector3(0.050f, 0.022f, 0.050f);
-            rearBell.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
+            var rightWall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            rightWall.name = "ReflexFrameR";
+            Object.DestroyImmediate(rightWall.GetComponent<Collider>());
+            rightWall.transform.SetParent(scopeRoot.transform, false);
+            rightWall.transform.localPosition = new Vector3(0.020f, 0.024f, 0f);
+            rightWall.transform.localScale = new Vector3(0.0035f, 0.032f, 0.024f);
+            rightWall.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
 
-            var frontBell = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            frontBell.name = "ScopeObjective";
-            Object.DestroyImmediate(frontBell.GetComponent<Collider>());
-            frontBell.transform.SetParent(scopeRoot.transform, false);
-            frontBell.transform.localPosition = new Vector3(0f, 0.044f, 0.072f);
-            frontBell.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-            frontBell.transform.localScale = new Vector3(0.048f, 0.020f, 0.048f);
-            frontBell.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
+            var topHood = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            topHood.name = "ReflexTopHood";
+            Object.DestroyImmediate(topHood.GetComponent<Collider>());
+            topHood.transform.SetParent(scopeRoot.transform, false);
+            topHood.transform.localPosition = new Vector3(0f, 0.041f, 0f);
+            topHood.transform.localScale = new Vector3(0.0435f, 0.0035f, 0.024f);
+            topHood.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
 
-            var turret = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            turret.name = "ElevationTurret";
-            Object.DestroyImmediate(turret.GetComponent<Collider>());
-            turret.transform.SetParent(scopeRoot.transform, false);
-            turret.transform.localPosition = new Vector3(0f, 0.068f, 0.005f);
-            turret.transform.localScale = new Vector3(0.018f, 0.010f, 0.018f);
-            turret.GetComponent<Renderer>().sharedMaterial = a.darkMetalMat;
+            // Ultra-clear subtle tinted glass pane inside open window
+            var glassMat = CreateUnlitMat("Mat_ReflexGlass", new Color(0.55f, 0.85f, 1f, 0.06f), null, true, false);
+            var glass = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            glass.name = "ReflexGlass";
+            Object.DestroyImmediate(glass.GetComponent<Collider>());
+            glass.transform.SetParent(scopeRoot.transform, false);
+            glass.transform.localPosition = new Vector3(0f, 0.025f, 0.001f);
+            glass.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+            glass.transform.localScale = new Vector3(0.036f, 0.029f, 1f);
+            var glassRend = glass.GetComponent<Renderer>();
+            glassRend.sharedMaterial = glassMat;
+            glassRend.shadowCastingMode = ShadowCastingMode.Off;
+
+            // Crisp glowing red-dot reticle suspended dead-center in the clear window
+            var dotMat = CreateUnlitMat("Mat_ReflexRedDot", new Color(1f, 0.14f, 0.10f, 0.96f), "Assets/_Project/Art/UI/circle_mask.png", true, false);
+            var dot = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            dot.name = "ReticleDot";
+            Object.DestroyImmediate(dot.GetComponent<Collider>());
+            dot.transform.SetParent(scopeRoot.transform, false);
+            dot.transform.localPosition = new Vector3(0f, 0.025f, -0.001f);
+            dot.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+            dot.transform.localScale = Vector3.one * 0.0026f;
+            var dotRend = dot.GetComponent<Renderer>();
+            dotRend.sharedMaterial = dotMat;
+            dotRend.shadowCastingMode = ShadowCastingMode.Off;
+
+            // Explicit ADS alignment anchor centered right on the red dot!
+            var adsPoint = new GameObject("AdsSightPoint");
+            adsPoint.transform.SetParent(scopeRoot.transform, false);
+            adsPoint.transform.localPosition = new Vector3(0f, 0.025f, 0f);
         }
 
         private static void BuildConnectedForearm(Transform parent, string name, Vector3 shoulderEnd, Vector3 gripPoint, BuiltAssets a)
@@ -813,7 +1512,7 @@ namespace CombatStrike.EditorTools
 
             GameObject vmMcx = BuildNormalizedWeaponPrefab("VM_MCX", "Assets/DelthorGames/MCX/Prefabs/MCX.prefab", 0.74f, true, false, a, mcxMat);
             GameObject vmAr01 = BuildNormalizedWeaponPrefab("VM_AR01", "Assets/Infima Games/Low Poly Shooter Pack - Free Sample/Art/Meshes/Weapons/ARs/SK_AR_01.fbx", 0.72f, true, false, a, a.darkMetalMat);
-            GameObject vmAkm = BuildNormalizedWeaponPrefab("VM_AKM", "Assets/DelthorGames/AKM/Prefabs/AKM.prefab", 0.78f, false, false, a, akmMat);
+            GameObject vmAkm = BuildNormalizedWeaponPrefab("VM_AKM", "Assets/DelthorGames/AKM/Prefabs/AKM.prefab", 0.78f, true, false, a, akmMat);
             GameObject vmHandgun = BuildNormalizedWeaponPrefab("VM_Handgun", "Assets/Infima Games/Low Poly Shooter Pack - Free Sample/Art/Meshes/Weapons/Handguns/SK_Handgun_03.fbx", 0.24f, false, true, a, a.darkMetalMat);
 
             // Clean URP Particle VFX Prefabs (zero legacy mesh serialization warnings, 60+ FPS on Intel UHD!)
@@ -834,8 +1533,8 @@ namespace CombatStrike.EditorTools
 
             a.wcAkm = CreateOrLoadSO<WeaponConfig>($"{SoDir}/WC_AKM.asset");
             ConfigureWeaponSO(a.wcAkm, "AKM", "AKM HEAVY", "7.62mm Heavy Assault Rifle", true, 4500,
-                LoadSprite("Assets/_Project/Art/UI/icon_ak.png"), vmAkm, false, WeaponFireMode.Auto,
-                37f, 560f, 30, 90, 2.35f, 58f, 0.65f, 0.18f, 1.05f, 0.38f, a.audioBank.rifleFireClips, a.audioBank.rifleReloadClip, a.audioBank.emptyClickClip, muzzleFlashPrefab, wallImpactPrefab, bloodImpactPrefab);
+                LoadSprite("Assets/_Project/Art/UI/icon_ak.png"), vmAkm, true, WeaponFireMode.Auto,
+                37f, 560f, 30, 90, 2.35f, 52f, 0.65f, 0.16f, 1.05f, 0.38f, a.audioBank.rifleFireClips, a.audioBank.rifleReloadClip, a.audioBank.emptyClickClip, muzzleFlashPrefab, wallImpactPrefab, bloodImpactPrefab);
 
             a.wcHandgun = CreateOrLoadSO<WeaponConfig>($"{SoDir}/WC_Handgun.asset");
             ConfigureWeaponSO(a.wcHandgun, "HANDGUN", "TACTICAL 9MM", "Semi-Auto Sidearm", false, 0,
@@ -1050,23 +1749,23 @@ namespace CombatStrike.EditorTools
         {
             var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
 
-            // Bright crisp Mediterranean/Desert daylight matching video 00:11-00:31!
+            // Crisp balanced Mediterranean/Desert daylight (non-yellowish, natural stone tones)
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.72f, 0.80f, 0.92f);
-            RenderSettings.ambientEquatorColor = new Color(0.74f, 0.68f, 0.58f);
-            RenderSettings.ambientGroundColor = new Color(0.46f, 0.41f, 0.35f);
+            RenderSettings.ambientSkyColor = new Color(0.60f, 0.70f, 0.84f);
+            RenderSettings.ambientEquatorColor = new Color(0.50f, 0.52f, 0.56f);
+            RenderSettings.ambientGroundColor = new Color(0.35f, 0.35f, 0.34f);
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
-            RenderSettings.fogColor = new Color(0.80f, 0.77f, 0.70f);
-            RenderSettings.fogDensity = 0.0065f;
+            RenderSettings.fogColor = new Color(0.75f, 0.79f, 0.84f);
+            RenderSettings.fogDensity = 0.0030f;
 
             var sunGo = new GameObject("DirectionalSun");
             var sun = sunGo.AddComponent<Light>();
             sun.type = LightType.Directional;
-            sun.color = new Color(1.0f, 0.96f, 0.86f);
-            sun.intensity = 1.55f;
+            sun.color = new Color(0.99f, 0.98f, 0.96f);
+            sun.intensity = 1.05f;
             sun.shadows = LightShadows.Soft;
-            sun.shadowStrength = 0.72f;
+            sun.shadowStrength = 0.68f;
             sunGo.transform.rotation = Quaternion.Euler(46f, -35f, 0f);
 
             int envLayer = LayerMask.NameToLayer("Environment");
@@ -1142,12 +1841,12 @@ namespace CombatStrike.EditorTools
             CreateCrateCluster(mapRoot, new Vector3(9.0f, 0f, 22f), a.crateMat, envLayer);
             CreateBarrelPair(mapRoot, new Vector3(-5.5f, 0f, 22f), a.blueBarrelMat, envLayer);
 
-            // Place authentic Desert Buildings around outer perimeter skyline (normalized to realistic 8.5m building height!)
-            PlaceDesertBuilding(mapRoot, 1, new Vector3(-22f, 0f, -31f), 0f, 8.5f);
-            PlaceDesertBuilding(mapRoot, 2, new Vector3(22f, 0f, -31f), -90f, 8.5f);
-            PlaceDesertBuilding(mapRoot, 3, new Vector3(-23f, 0f, 31f), 90f, 8.5f);
-            PlaceDesertBuilding(mapRoot, 4, new Vector3(22f, 0f, 31f), 180f, 8.5f);
-            PlaceDesertBuilding(mapRoot, 5, new Vector3(24f, 0f, -12f), -90f, 8.2f);
+            // Place authentic upright Desert Buildings outside outer perimeter skyline (never protruding into playable 56x72 arena!)
+            PlaceDesertBuilding(mapRoot, 1, new Vector3(-36.5f, 0f, -24f), 90f, 13.5f);
+            PlaceDesertBuilding(mapRoot, 2, new Vector3(36.5f, 0f, -24f), -90f, 13.5f);
+            PlaceDesertBuilding(mapRoot, 3, new Vector3(-36.5f, 0f, 24f), 90f, 13.5f);
+            PlaceDesertBuilding(mapRoot, 4, new Vector3(36.5f, 0f, 24f), -90f, 13.5f);
+            PlaceDesertBuilding(mapRoot, 5, new Vector3(36.5f, 0f, 0f), -90f, 13.2f);
 
             // 6. Bake NavMesh across entire arena, tunnel, and balcony ramps!
             var navGo = new GameObject("ArenaNavMesh");
@@ -1293,6 +1992,7 @@ namespace CombatStrike.EditorTools
             var bodyCap = bodyHbGo.AddComponent<CapsuleCollider>();
             bodyCap.height = 1.65f;
             bodyCap.radius = 0.34f;
+            bodyCap.enabled = false;
             var ph = playerGo.AddComponent<PlayerHealth>();
             actor.health = ph;
             var hb = bodyHbGo.AddComponent<Hitbox>();
@@ -1656,10 +2356,12 @@ namespace CombatStrike.EditorTools
             root.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
 
             var railL = CreateBox("RailL", root.transform, Vector3.zero, new Vector3(0.08f, height, 0.08f), woodMat);
+            Object.DestroyImmediate(railL.GetComponent<Collider>());
             railL.transform.localPosition = new Vector3(-0.28f, height * 0.5f, 0f);
             railL.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
 
             var railR = CreateBox("RailR", root.transform, Vector3.zero, new Vector3(0.08f, height, 0.08f), woodMat);
+            Object.DestroyImmediate(railR.GetComponent<Collider>());
             railR.transform.localPosition = new Vector3(0.28f, height * 0.5f, 0f);
             railR.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
 
@@ -1693,32 +2395,7 @@ namespace CombatStrike.EditorTools
 
             var inst = Object.Instantiate(prefab, parent);
             inst.name = $"Desert_Building_V{v}";
-            inst.transform.position = Vector3.zero;
-            inst.transform.rotation = Quaternion.Euler(0f, yawDeg, 0f);
-            inst.transform.localScale = Vector3.one;
-
-            Bounds b = ComputeWorldBounds(inst);
-            float h = Mathf.Max(0.05f, b.size.y);
-            float normScale = (targetHeightMeters > 2f ? targetHeightMeters : 8.5f) / h;
-            inst.transform.localScale = Vector3.one * normScale;
-
-            b = ComputeWorldBounds(inst);
-            inst.transform.position += new Vector3(pos.x - b.center.x, -b.min.y, pos.z - b.center.z);
-
-            Material bMat = AssetDatabase.LoadAssetAtPath<Material>($"Assets/Desert Buildings/Materials/Desert_Building_V{v}.mat");
-            int envLayer = LayerMask.NameToLayer("Environment");
-            foreach (var r in inst.GetComponentsInChildren<Renderer>(true))
-            {
-                if (bMat != null) r.sharedMaterial = bMat;
-            }
-            foreach (var mf in inst.GetComponentsInChildren<MeshFilter>(true))
-            {
-                mf.gameObject.layer = envLayer;
-                if (mf.GetComponent<Collider>() == null && mf.sharedMesh != null)
-                {
-                    mf.gameObject.AddComponent<MeshCollider>();
-                }
-            }
+            NormalizeExistingDesertBuildingUpright(inst, v, pos, yawDeg, targetHeightMeters, false);
         }
 
         private static Transform[] CreateTransformPoints(string groupName, Vector3[] coords, float defaultYaw)

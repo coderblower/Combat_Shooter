@@ -57,10 +57,10 @@ namespace CombatStrike.EditorTools
                 clips[i].loopTime = loop;
                 clips[i].lockRootRotation = true;
                 clips[i].lockRootHeightY = true;
-                clips[i].lockRootPositionXZ = true;
+                clips[i].lockRootPositionXZ = false;     // Do NOT bake horizontal travel into Humanoid body pose
                 clips[i].keepOriginalOrientation = true;
                 clips[i].keepOriginalPositionY = true;
-                clips[i].keepOriginalPositionXZ = true;
+                clips[i].keepOriginalPositionXZ = false; // Based Upon: Center of Mass (locks body horizontally in-place)
             }
             mi.clipAnimations = clips;
         }

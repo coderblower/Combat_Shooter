@@ -126,7 +126,8 @@ namespace CombatStrike.EditorTools
                 model.name = $"Desert_Building_V{v}_Mesh";
                 model.transform.SetParent(root.transform, false);
                 model.transform.localPosition = Vector3.zero;
-                model.transform.localRotation = Quaternion.identity;
+                // Blender FBX buildings require -90 deg X rotation to stand upright!
+                model.transform.localRotation = Quaternion.Euler(-90f, 0f, 0f);
                 model.transform.localScale = Vector3.one;
 
                 Bounds b = ComputeWorldBounds(model);
@@ -138,7 +139,6 @@ namespace CombatStrike.EditorTools
                 model.transform.position += new Vector3(-b.center.x, -b.min.y, -b.center.z);
 
                 int rendererCount = 0;
-                int colliderCount = 0;
                 foreach (var t in root.GetComponentsInChildren<Transform>(true))
                 {
                     t.gameObject.layer = envLayer;
@@ -151,17 +151,15 @@ namespace CombatStrike.EditorTools
                     rendererCount++;
                 }
 
-                foreach (var mf in root.GetComponentsInChildren<MeshFilter>(true))
-                {
-                    if (mf.sharedMesh != null)
-                    {
-                        if (mf.GetComponent<Collider>() == null)
-                            mf.gameObject.AddComponent<MeshCollider>();
-                        colliderCount++;
-                    }
-                }
+                // Strip any concave MeshColliders and attach a single clean convex-equivalent BoxCollider on root
+                foreach (var col in root.GetComponentsInChildren<Collider>(true))
+                    UnityEngine.Object.DestroyImmediate(col);
 
                 Bounds finalBounds = ComputeWorldBounds(root);
+                var boxCol = root.AddComponent<BoxCollider>();
+                boxCol.center = finalBounds.center;
+                boxCol.size = finalBounds.size;
+                int colliderCount = 1;
                 string prefabPath = $"{EnvPrefabDir}/Desert_Building_V{v}.prefab";
                 GameObject savedPrefab = PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
                 UnityEngine.Object.DestroyImmediate(root);

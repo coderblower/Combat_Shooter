@@ -11,7 +11,6 @@ GameObject:
   - component: {fileID: 7893910094175921713}
   - component: {fileID: 1907586155371349144}
   - component: {fileID: 7651794257318762831}
-  - component: {fileID: 6569739136814747926}
   m_Layer: 9
   m_Name: Desert_Building_V2_Mesh
   m_TagString: Untagged
@@ -27,9 +26,9 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 614686616657345093}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.020020973, y: 3.0969553, z: -3.0884695}
-  m_LocalScale: {x: 109.523926, y: 109.523926, z: 109.523926}
+  m_LocalRotation: {x: -0.7071068, y: 0, z: 0, w: 0.7071068}
+  m_LocalPosition: {x: -0.026078181, y: 0.2271347, z: 1.5018909}
+  m_LocalScale: {x: 142.65964, y: 142.65964, z: 142.65964}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 1201594134681424554}
@@ -91,28 +90,6 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!64 &6569739136814747926
-MeshCollider:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 614686616657345093}
-  m_Material: {fileID: 0}
-  m_IncludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_ExcludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_LayerOverridePriority: 0
-  m_IsTrigger: 0
-  m_ProvidesContacts: 0
-  m_Enabled: 1
-  serializedVersion: 5
-  m_Convex: 0
-  m_CookingOptions: 30
-  m_Mesh: {fileID: 4300000, guid: 504da36907c9cff48af2c073b502e26b, type: 3}
 --- !u!1 &7869339190540497937
 GameObject:
   m_ObjectHideFlags: 0
@@ -122,6 +99,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 1201594134681424554}
+  - component: {fileID: 3139054147110917007}
   m_Layer: 9
   m_Name: Desert_Building_V2
   m_TagString: Untagged
@@ -145,3 +123,24 @@ Transform:
   - {fileID: 7893910094175921713}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!65 &3139054147110917007
+BoxCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 7869339190540497937}
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_IsTrigger: 0
+  m_ProvidesContacts: 0
+  m_Enabled: 1
+  serializedVersion: 3
+  m_Size: {x: 12.594144, y: 8.5, z: 11.071619}
+  m_Center: {x: 0, y: 4.25, z: 0}

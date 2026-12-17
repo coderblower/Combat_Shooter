@@ -12,11 +12,14 @@ namespace CombatStrike.Weapons
         public WeaponConfig config;
         public GameObject viewObject;
         public Transform muzzlePoint;
+        public GameObject muzzleFlashGo;
         public Light muzzleLight;
+        public Vector3 computedAdsLocalPos;
         public int mag;
         public int reserve;
     }
 
+    [DefaultExecutionOrder(10)]
     public class FPSWeaponController : MonoBehaviour
     {
         [Header("References")]
@@ -45,8 +48,10 @@ namespace CombatStrike.Weapons
         private float _currentSpread;
         private int _shotStreak;
         private float _lastShotTime;
-        private float _muzzleLightTimer;
+        private float _muzzleFlashTimer;
         private float _nextGrenadeTime;
+        private float _bobPhase;
+        private float _adsBlend;
 
         private Vector3 _recoilPosKick;
         private Vector3 _recoilRotKick;
@@ -95,8 +100,25 @@ namespace CombatStrike.Weapons
 
         private void HandleHealthChanged(int hp, int armor)
         {
+            if (hp <= 0)
+            {
+                HideAllMuzzleFlashes();
+            }
             if (weaponPivot != null)
                 weaponPivot.gameObject.SetActive(hp > 0);
+        }
+
+        private void HideAllMuzzleFlashes()
+        {
+            _muzzleFlashTimer = 0f;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (_slots[i] == null) continue;
+                if (_slots[i].muzzleFlashGo != null)
+                    _slots[i].muzzleFlashGo.SetActive(false);
+                if (_slots[i].muzzleLight != null)
+                    _slots[i].muzzleLight.enabled = false;
+            }
         }
 
         public void BuildLoadoutFromProfile()
@@ -125,6 +147,7 @@ namespace CombatStrike.Weapons
         {
             StopAllCoroutines();
             _isReloading = false;
+            HideAllMuzzleFlashes();
             for (int i = 0; i < _slots.Length; i++)
             {
                 if (_slots[i] != null && _slots[i].config != null)
@@ -167,6 +190,7 @@ namespace CombatStrike.Weapons
             GameObject root = new GameObject(slotName);
             root.transform.SetParent(weaponPivot, false);
 
+            Transform adsSightPoint = null;
             if (cfg.modelPrefab != null)
             {
                 GameObject model = Instantiate(cfg.modelPrefab, root.transform);
@@ -174,6 +198,7 @@ namespace CombatStrike.Weapons
                 model.transform.localRotation = Quaternion.Euler(cfg.modelLocalEuler);
                 Transform mp = FindChildRecursive(model.transform, "MuzzlePoint");
                 slot.muzzlePoint = mp;
+                adsSightPoint = FindChildRecursive(model.transform, "AdsSightPoint");
             }
 
             if (slot.muzzlePoint == null)
@@ -182,6 +207,18 @@ namespace CombatStrike.Weapons
                 mpObj.transform.SetParent(root.transform, false);
                 mpObj.transform.localPosition = new Vector3(0f, 0.04f, cfg.isPrimary ? 0.56f : 0.22f);
                 slot.muzzlePoint = mpObj.transform;
+            }
+
+            // Dedicated per-slot muzzle flash (starts OFF, never pooled/shared with bots, never gets stuck!)
+            if (cfg.muzzleFlashPrefab != null)
+            {
+                GameObject flashGo = Instantiate(cfg.muzzleFlashPrefab, slot.muzzlePoint);
+                flashGo.name = "LocalMuzzleFlash";
+                flashGo.transform.localPosition = Vector3.zero;
+                flashGo.transform.localRotation = Quaternion.identity;
+                flashGo.transform.localScale = Vector3.one * 0.85f;
+                flashGo.SetActive(false);
+                slot.muzzleFlashGo = flashGo;
             }
 
             // Short flash light
@@ -195,6 +232,18 @@ namespace CombatStrike.Weapons
             l.shadows = LightShadows.None;
             l.enabled = false;
             slot.muzzleLight = l;
+
+            // Compute exact ADS local position from AdsSightPoint so the camera looks cleanly through the optic window
+            if (adsSightPoint != null)
+            {
+                Vector3 sightInRoot = root.transform.InverseTransformPoint(adsSightPoint.position);
+                float eyeReliefZ = cfg.isPrimary ? 0.33f : 0.36f;
+                slot.computedAdsLocalPos = new Vector3(-sightInRoot.x, -sightInRoot.y, eyeReliefZ - sightInRoot.z);
+            }
+            else
+            {
+                slot.computedAdsLocalPos = cfg.adsLocalPos;
+            }
 
             SetLayerRecursive(root, LayerMask.NameToLayer("ViewModel"));
             root.transform.localPosition = cfg.hipLocalPos;
@@ -231,6 +280,7 @@ namespace CombatStrike.Weapons
             StopAllCoroutines();
             _isReloading = false;
             _reloadProgress = 0f;
+            HideAllMuzzleFlashes();
             _activeIndex = index;
             _equipAlpha = 0f;
             _shotStreak = 0;
@@ -254,11 +304,21 @@ namespace CombatStrike.Weapons
             var slot = ActiveSlot;
             if (slot == null || slot.config == null) return;
 
-            // Muzzle light decay
-            if (_muzzleLightTimer > 0f)
+            // Muzzle flash VFX & light decay (guaranteed off when not firing)
+            if (_muzzleFlashTimer > 0f)
             {
-                _muzzleLightTimer -= Time.deltaTime;
-                if (_muzzleLightTimer <= 0f && slot.muzzleLight != null)
+                _muzzleFlashTimer -= Time.deltaTime;
+                if (_muzzleFlashTimer <= 0f)
+                {
+                    if (slot.muzzleFlashGo != null) slot.muzzleFlashGo.SetActive(false);
+                    if (slot.muzzleLight != null) slot.muzzleLight.enabled = false;
+                }
+            }
+            else
+            {
+                if (slot.muzzleFlashGo != null && slot.muzzleFlashGo.activeSelf)
+                    slot.muzzleFlashGo.SetActive(false);
+                if (slot.muzzleLight != null && slot.muzzleLight.enabled)
                     slot.muzzleLight.enabled = false;
             }
 
@@ -323,7 +383,13 @@ namespace CombatStrike.Weapons
                     }
                 }
             }
+        }
 
+        private void LateUpdate()
+        {
+            if (_health != null && _health.IsDead) return;
+            var slot = ActiveSlot;
+            if (slot == null || slot.config == null) return;
             UpdateViewModelPose(slot);
         }
 
@@ -414,17 +480,17 @@ namespace CombatStrike.Weapons
                 BulletTracer.Spawn(slot.muzzlePoint.position, endPoint, tracerMaterial, new Color(1f, 0.86f, 0.42f, 0.9f));
             }
 
-            // Muzzle flash VFX & light
-            if (slot.muzzlePoint != null && cfg.muzzleFlashPrefab != null)
+            // Dedicated muzzle flash VFX & light (ONLY visible during active shot)
+            if (slot.muzzleFlashGo != null)
             {
-                var fx = ObjectPool.Spawn(cfg.muzzleFlashPrefab, slot.muzzlePoint.position, slot.muzzlePoint.rotation, 0.09f, slot.muzzlePoint);
-                if (fx != null) SetLayerRecursive(fx, LayerMask.NameToLayer("ViewModel"));
+                slot.muzzleFlashGo.transform.localRotation = Quaternion.Euler(0f, 0f, UnityEngine.Random.Range(0f, 360f));
+                slot.muzzleFlashGo.SetActive(true);
             }
             if (slot.muzzleLight != null)
             {
                 slot.muzzleLight.enabled = true;
-                _muzzleLightTimer = 0.045f;
             }
+            _muzzleFlashTimer = 0.045f;
 
             // Gunshot audio
             SoundPlayer.Play2D(AudioBank.Pick(cfg.fireClips), 0.88f, 0.04f);
@@ -499,41 +565,49 @@ namespace CombatStrike.Weapons
         {
             if (slot.viewObject == null) return;
             var cfg = slot.config;
+            float dt = Time.deltaTime;
 
-            Vector3 basePos = Vector3.Lerp(cfg.hipLocalPos, cfg.adsLocalPos, IsAiming ? 1f : 0f);
+            float adsT = dt <= 0.0001f ? 1f : (1f - Mathf.Exp(-14f * dt));
+            _adsBlend = Mathf.Lerp(_adsBlend, IsAiming ? 1f : 0f, adsT);
+            Vector3 basePos = Vector3.Lerp(cfg.hipLocalPos, slot.computedAdsLocalPos, _adsBlend);
 
-            // Look sway
+            // Look sway (frame-rate independent)
             Vector2 look = _input != null ? _input.LookDelta : Vector2.zero;
+            float swayScale = Mathf.Lerp(1f, 0.25f, _adsBlend);
             Vector3 targetSway = new Vector3(
-                Mathf.Clamp(-look.x * 0.0012f, -0.035f, 0.035f),
-                Mathf.Clamp(-look.y * 0.0012f, -0.035f, 0.035f),
+                Mathf.Clamp(-look.x * 0.0011f * swayScale, -0.032f, 0.032f),
+                Mathf.Clamp(-look.y * 0.0011f * swayScale, -0.032f, 0.032f),
                 0f);
-            _swayPos = Vector3.Lerp(_swayPos, targetSway, 10f * Time.deltaTime);
+            float swayT = dt <= 0.0001f ? 1f : (1f - Mathf.Exp(-10f * dt));
+            _swayPos = Vector3.Lerp(_swayPos, targetSway, swayT);
 
-            // Movement bob
+            // Smooth continuous-phase movement bob (never phase-jumps when toggling sprint!)
             Vector3 bob = Vector3.zero;
-            if (_motor != null && _motor.IsGrounded && _motor.NormalizedPlanarSpeed > 0.08f)
+            if (_motor != null && _motor.IsGrounded && _motor.NormalizedPlanarSpeed > 0.05f)
             {
-                float spd = _motor.IsSprinting ? 13f : 9.2f;
-                float amp = (IsAiming ? 0.003f : (_motor.IsSprinting ? 0.018f : 0.011f)) * _motor.NormalizedPlanarSpeed;
-                bob = new Vector3(Mathf.Cos(Time.time * spd * 0.5f) * amp, Mathf.Sin(Time.time * spd) * amp, 0f);
+                float spd = _motor.IsSprinting ? 11.5f : 8.4f;
+                _bobPhase += dt * spd;
+                float moveFactor = _motor.NormalizedPlanarSpeed;
+                float amp = Mathf.Lerp(_motor.IsSprinting ? 0.013f : 0.008f, 0.0015f, _adsBlend) * moveFactor;
+                bob = new Vector3(Mathf.Cos(_bobPhase * 0.5f) * amp, Mathf.Sin(_bobPhase) * amp * 0.85f, 0f);
             }
 
-            // Recoil recovery
-            _recoilPosKick = Vector3.Lerp(_recoilPosKick, Vector3.zero, 16f * Time.deltaTime);
-            _recoilRotKick = Vector3.Lerp(_recoilRotKick, Vector3.zero, 14f * Time.deltaTime);
+            // Recoil recovery (frame-rate independent)
+            float recPosT = dt <= 0.0001f ? 1f : (1f - Mathf.Exp(-16f * dt));
+            float recRotT = dt <= 0.0001f ? 1f : (1f - Mathf.Exp(-14f * dt));
+            _recoilPosKick = Vector3.Lerp(_recoilPosKick, Vector3.zero, recPosT);
+            _recoilRotKick = Vector3.Lerp(_recoilRotKick, Vector3.zero, recRotT);
 
             // Equip drop offset
             float equipDrop = (1f - Mathf.SmoothStep(0f, 1f, _equipAlpha));
             Vector3 equipPos = new Vector3(0f, -0.26f * equipDrop, -0.08f * equipDrop);
             Vector3 equipRot = new Vector3(28f * equipDrop, 0f, 0f);
 
-            // Reload tilt-up animation (matches frame 00:31 of video!)
+            // Reload tilt-up animation
             Vector3 reloadPos = Vector3.zero;
             Vector3 reloadRot = Vector3.zero;
             if (_isReloading)
             {
-                // Smooth envelope: rise in first 20%, hold + mag tap, return in last 22%
                 float env;
                 if (_reloadProgress < 0.20f) env = Mathf.SmoothStep(0f, 1f, _reloadProgress / 0.20f);
                 else if (_reloadProgress > 0.78f) env = Mathf.SmoothStep(1f, 0f, (_reloadProgress - 0.78f) / 0.22f);
@@ -547,15 +621,17 @@ namespace CombatStrike.Weapons
             Transform vt = slot.viewObject.transform;
             Vector3 targetPos = basePos + _swayPos + bob + _recoilPosKick + equipPos + reloadPos;
             Quaternion targetRot = Quaternion.Euler(_recoilRotKick + equipRot + reloadRot);
-            if (Time.deltaTime <= 0.0001f)
+            if (dt <= 0.0001f)
             {
                 vt.localPosition = targetPos;
                 vt.localRotation = targetRot;
             }
             else
             {
-                vt.localPosition = Vector3.Lerp(vt.localPosition, targetPos, 20f * Time.deltaTime);
-                vt.localRotation = Quaternion.Slerp(vt.localRotation, targetRot, 18f * Time.deltaTime);
+                float posT = 1f - Mathf.Exp(-22f * dt);
+                float rotT = 1f - Mathf.Exp(-20f * dt);
+                vt.localPosition = Vector3.Lerp(vt.localPosition, targetPos, posT);
+                vt.localRotation = Quaternion.Slerp(vt.localRotation, targetRot, rotT);
             }
         }
 

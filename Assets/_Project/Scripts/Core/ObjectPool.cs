@@ -53,6 +53,7 @@ namespace CombatStrike.Core
             }
 
             _instanceToPrefab[go] = prefab;
+            SetLayerRecursive(go, prefab.layer);
 
             // Restart particle systems cleanly
             var particles = go.GetComponentsInChildren<ParticleSystem>(true);
@@ -86,6 +87,14 @@ namespace CombatStrike.Core
                 }
                 q.Enqueue(go);
             }
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            Transform t = go.transform;
+            for (int i = 0; i < t.childCount; i++)
+                SetLayerRecursive(t.GetChild(i).gameObject, layer);
         }
     }
 }

@@ -9,6 +9,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 6516239899391479941}
+  - component: {fileID: 2195022112038169615}
   m_Layer: 9
   m_Name: Desert_Building_V3
   m_TagString: Untagged
@@ -32,6 +33,27 @@ Transform:
   - {fileID: 7616344641660433490}
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!65 &2195022112038169615
+BoxCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 6664084103130014743}
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_IsTrigger: 0
+  m_ProvidesContacts: 0
+  m_Enabled: 1
+  serializedVersion: 3
+  m_Size: {x: 13.576342, y: 8.5, z: 12.707532}
+  m_Center: {x: 0, y: 4.25, z: 0}
 --- !u!1 &8801986444283963270
 GameObject:
   m_ObjectHideFlags: 0
@@ -43,7 +65,6 @@ GameObject:
   - component: {fileID: 7616344641660433490}
   - component: {fileID: 8716062048785174927}
   - component: {fileID: 1070955853980390657}
-  - component: {fileID: 2009299471486290723}
   m_Layer: 9
   m_Name: Desert_Building_V3_Mesh
   m_TagString: Untagged
@@ -59,9 +80,9 @@ Transform:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 8801986444283963270}
   serializedVersion: 2
-  m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -0.5292823, y: 2.5291848, z: -2.7644231}
-  m_LocalScale: {x: 91.25334, y: 91.25334, z: 91.25334}
+  m_LocalRotation: {x: -0.7071068, y: 0, z: 0, w: 0.7071068}
+  m_LocalPosition: {x: -0.79127884, y: 0.11717749, z: 2.5726256}
+  m_LocalScale: {x: 136.42407, y: 136.42407, z: 136.42407}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 6516239899391479941}
@@ -123,25 +144,3 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!64 &2009299471486290723
-MeshCollider:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8801986444283963270}
-  m_Material: {fileID: 0}
-  m_IncludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_ExcludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_LayerOverridePriority: 0
-  m_IsTrigger: 0
-  m_ProvidesContacts: 0
-  m_Enabled: 1
-  serializedVersion: 5
-  m_Convex: 0
-  m_CookingOptions: 30
-  m_Mesh: {fileID: 4300000, guid: 47eef5e0f202f2040a9e9db524a58c16, type: 3}

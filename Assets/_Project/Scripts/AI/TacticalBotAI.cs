@@ -33,6 +33,7 @@ namespace CombatStrike.AI
         public Material tracerMaterial;
         public AudioClip[] fireClips;
         public string weaponDisplayName = "MCX TACTICAL";
+        public GameObject equippedWeaponPrefab;
 
         [Header("Combat Tuning")]
         public float sightRange = 44f;
@@ -55,6 +56,10 @@ namespace CombatStrike.AI
         private int _ammoInMag;
         private bool _isReloading;
         private int _waypointIndex;
+        private int _botSlotIndex;
+        private float _patrolHoldUntil;
+        private float _stuckTimer;
+        private static int _nextBotSeed;
 
         // Difficulty-scaled stats
         private float _reactionDelay = 0.35f;
@@ -66,6 +71,14 @@ namespace CombatStrike.AI
             _health = GetComponent<PlayerHealth>();
             _actor = GetComponent<CombatActor>();
             _ammoInMag = magCapacity;
+            _botSlotIndex = _nextBotSeed++;
+
+            if (_agent != null)
+            {
+                _agent.radius = 0.30f;
+                _agent.avoidancePriority = 20 + ((_botSlotIndex * 9) % 65);
+                _agent.obstacleAvoidanceType = ObstacleAvoidanceType.MedQualityObstacleAvoidance;
+            }
         }
 
         private void Start()
@@ -76,8 +89,107 @@ namespace CombatStrike.AI
 
             if (CaptureTheFlagMatch.Instance != null && CaptureTheFlagMatch.Instance.midTacticalWaypoints != null && CaptureTheFlagMatch.Instance.midTacticalWaypoints.Length > 0)
             {
-                _waypointIndex = Random.Range(0, CaptureTheFlagMatch.Instance.midTacticalWaypoints.Length);
+                _waypointIndex = _botSlotIndex % CaptureTheFlagMatch.Instance.midTacticalWaypoints.Length;
             }
+
+            EnsureVisibleWeaponInHand();
+        }
+
+        private void EnsureVisibleWeaponInHand()
+        {
+            Transform sock = FindChildRecursive(transform, "WeaponSocket");
+            if (sock == null) sock = FindChildRecursive(transform, "RightHandWeaponSocket");
+            if (sock == null && animator != null)
+            {
+                Transform rHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+                if (rHand != null)
+                {
+                    var sockGo = new GameObject("WeaponSocket");
+                    sockGo.transform.SetParent(animator.transform, false);
+                    sockGo.transform.position = rHand.position;
+                    sock = sockGo.transform;
+                    var aligner = animator.GetComponent<HumanoidTwoHandWeaponAligner>();
+                    if (aligner == null) aligner = animator.gameObject.AddComponent<HumanoidTwoHandWeaponAligner>();
+                    aligner.animator = animator;
+                    aligner.weaponSocket = sock;
+                }
+            }
+            if (sock == null) return;
+
+            // If a visible weapon mesh is already attached, just ensure layer & muzzlePoint
+            var existingRenderer = sock.GetComponentInChildren<Renderer>(true);
+            if (existingRenderer != null)
+            {
+                SetLayerRecursive(sock.gameObject, 0);
+                if (muzzlePoint == null) muzzlePoint = FindChildRecursive(sock, "MuzzlePoint");
+                return;
+            }
+
+            GameObject prefabToUse = equippedWeaponPrefab;
+            if (prefabToUse == null)
+            {
+                var localWpn = FindAnyObjectByType<FPSWeaponController>();
+                if (localWpn != null && localWpn.availableWeapons != null)
+                {
+                    string wantId = (_actor != null && _actor.team == Team.Red) ? "AKM" : "MCX";
+                    for (int i = 0; i < localWpn.availableWeapons.Length; i++)
+                    {
+                        var w = localWpn.availableWeapons[i];
+                        if (w != null && w.modelPrefab != null && string.Equals(w.weaponId, wantId, System.StringComparison.OrdinalIgnoreCase))
+                        {
+                            prefabToUse = w.modelPrefab;
+                            break;
+                        }
+                    }
+                    if (prefabToUse == null)
+                    {
+                        for (int i = 0; i < localWpn.availableWeapons.Length; i++)
+                        {
+                            var w = localWpn.availableWeapons[i];
+                            if (w != null && w.isPrimary && w.modelPrefab != null)
+                            {
+                                prefabToUse = w.modelPrefab;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (prefabToUse == null) return;
+
+            var gun = Instantiate(prefabToUse, sock);
+            gun.name = "EquippedRifle";
+            gun.transform.localPosition = Vector3.zero;
+            gun.transform.localRotation = Quaternion.identity;
+            gun.transform.localScale = Vector3.one;
+
+            Transform arms = gun.transform.Find("TacticalForearms");
+            if (arms != null) Destroy(arms.gameObject);
+
+            SetLayerRecursive(gun, 0);
+            Transform mp = FindChildRecursive(gun.transform, "MuzzlePoint");
+            if (mp != null) muzzlePoint = mp;
+        }
+
+        private static Transform FindChildRecursive(Transform parent, string targetName)
+        {
+            if (parent == null) return null;
+            if (parent.name == targetName) return parent;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var found = FindChildRecursive(parent.GetChild(i), targetName);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        private static void SetLayerRecursive(GameObject go, int layer)
+        {
+            go.layer = layer;
+            Transform t = go.transform;
+            for (int i = 0; i < t.childCount; i++)
+                SetLayerRecursive(t.GetChild(i).gameObject, layer);
         }
 
         private void OnDestroy()
@@ -220,10 +332,35 @@ namespace CombatStrike.AI
         {
             if (!_agent.isOnNavMesh) return;
             _agent.isStopped = false;
+
+            float forwardSign = (_actor != null && _actor.team == Team.Red) ? -1f : 1f;
+
+            // Anti-stuck lateral step: if blocked by a teammate/crate for >0.55s, sidestep forward instead of turning 180 deg back to spawn
+            if (_agent.hasPath && _agent.remainingDistance > 1.4f && _agent.velocity.sqrMagnitude < 0.12f)
+            {
+                _stuckTimer += Time.deltaTime;
+                if (_stuckTimer > 0.55f)
+                {
+                    _stuckTimer = 0f;
+                    float side = ((_botSlotIndex & 1) == 0) ? 3.2f : -3.2f;
+                    Vector3 bypass = transform.position + new Vector3(side, 0f, forwardSign * 4.0f);
+                    if (NavMesh.SamplePosition(bypass, out NavMeshHit bHit, 4.5f, NavMesh.AllAreas))
+                    {
+                        _agent.SetDestination(bHit.position);
+                        _nextRepathTime = Time.time + 0.9f;
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                _stuckTimer = 0f;
+            }
+
             if (Time.time < _nextRepathTime && _agent.hasPath && _agent.remainingDistance > 1.2f)
                 return;
 
-            _nextRepathTime = Time.time + 0.65f;
+            _nextRepathTime = Time.time + 0.85f;
 
             if (match == null) return;
 
@@ -245,19 +382,38 @@ namespace CombatStrike.AI
             }
             else if (role == BotTacticalRole.FlagAttacker && enemyFlag != null)
             {
-                // Push enemy flag (or escort teammate carrying it)
+                // Push enemy flag via spread lanes (or escort teammate carrying it)
                 if (enemyFlag.Carrier != null && enemyFlag.Carrier.team == _actor.team && ownBase != null)
-                    goal = ownBase.transform.position + Random.insideUnitSphere * 3.5f;
+                {
+                    goal = ownBase.transform.position + new Vector3(((_botSlotIndex & 1) == 0 ? 3f : -3f), 0f, forwardSign * 3f);
+                }
                 else
-                    goal = enemyFlag.transform.position;
+                {
+                    // If still in own spawn courtyard, route through distinct mid lane first so teammates fan out cleanly
+                    bool inOwnSpawn = (_actor.team == Team.Blue && transform.position.z < -14f)
+                        || (_actor.team == Team.Red && transform.position.z > 14f);
+                    if (inOwnSpawn && match.midTacticalWaypoints != null && match.midTacticalWaypoints.Length > 0)
+                    {
+                        Transform laneWp = match.midTacticalWaypoints[_botSlotIndex % match.midTacticalWaypoints.Length];
+                        goal = laneWp != null ? laneWp.position : enemyFlag.transform.position;
+                    }
+                    else
+                    {
+                        goal = enemyFlag.transform.position;
+                    }
+                }
             }
             else if (role == BotTacticalRole.BaseDefender && ownBase != null)
             {
-                // Patrol around home flag base
-                if (!_agent.hasPath || _agent.remainingDistance < 1.6f)
+                // Guard forward perimeter IN FRONT of home flag base (never wander backward behind flag/spawn!)
+                if (!_agent.hasPath || _agent.remainingDistance < 1.5f)
                 {
-                    Vector3 patrol = ownBase.transform.position + new Vector3(Random.Range(-8f, 8f), 0f, Random.Range(-7f, 7f));
-                    goal = patrol;
+                    if (Time.time < _patrolHoldUntil)
+                        return;
+                    _patrolHoldUntil = Time.time + Random.Range(2.8f, 4.5f);
+                    float guardX = Mathf.Clamp(ownBase.transform.position.x + Random.Range(-4.5f, 9.5f), -22f, 22f);
+                    float guardZ = ownBase.transform.position.z + forwardSign * Random.Range(4.0f, 9.0f);
+                    goal = new Vector3(guardX, ownBase.transform.position.y, guardZ);
                 }
                 else return;
             }
@@ -266,8 +422,8 @@ namespace CombatStrike.AI
                 Transform wp = match.midTacticalWaypoints[_waypointIndex % match.midTacticalWaypoints.Length];
                 if (wp != null)
                 {
-                    if (Vector3.Distance(transform.position, wp.position) < 2.6f)
-                        _waypointIndex = (_waypointIndex + 1 + Random.Range(0, 2)) % match.midTacticalWaypoints.Length;
+                    if (Vector3.Distance(transform.position, wp.position) < 2.8f)
+                        _waypointIndex = (_waypointIndex + 1 + (_botSlotIndex % 2)) % match.midTacticalWaypoints.Length;
                     wp = match.midTacticalWaypoints[_waypointIndex];
                     if (wp != null) goal = wp.position;
                 }

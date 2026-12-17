@@ -7,13 +7,13 @@ namespace CombatStrike.Player
         private void OnTriggerEnter(Collider other)
         {
             var motor = other.GetComponentInParent<PlayerMotor>();
-            if (motor != null) motor.EnterLadder();
+            if (motor != null) motor.EnterLadder(transform);
         }
 
         private void OnTriggerExit(Collider other)
         {
             var motor = other.GetComponentInParent<PlayerMotor>();
-            if (motor != null) motor.ExitLadder();
+            if (motor != null) motor.ExitLadder(transform);
         }
     }
 }
